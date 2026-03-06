@@ -21,6 +21,13 @@ import os
 import time
 import warnings
 
+xla_flags = os.environ.get("XLA_FLAGS", "")
+if "--xla_gpu_triton_gemm_any=True" not in xla_flags:
+  xla_flags = f"{xla_flags} --xla_gpu_triton_gemm_any=True".strip()
+os.environ["XLA_FLAGS"] = xla_flags
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("MUJOCO_GL", "egl")
+
 from absl import app
 from absl import flags
 from absl import logging
@@ -46,12 +53,6 @@ try:
 except ImportError:
   wandb = None
 
-
-xla_flags = os.environ.get("XLA_FLAGS", "")
-xla_flags += " --xla_gpu_triton_gemm_any=True"
-os.environ["XLA_FLAGS"] = xla_flags
-os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-os.environ["MUJOCO_GL"] = "egl"
 
 # Ignore the info logs from brax
 logging.set_verbosity(logging.WARNING)
@@ -394,10 +395,13 @@ def main(argv):
   )
 
   times = [time.monotonic()]
+  latest_progress_metrics = {}
 
   # Progress function for logging
   def progress(num_steps, metrics):
+    nonlocal latest_progress_metrics
     times.append(time.monotonic())
+    latest_progress_metrics = metrics
 
     # Log to Weights & Biases
     if _USE_WANDB.value and not _PLAY_ONLY.value:
@@ -470,7 +474,13 @@ def main(argv):
   print("Done training.")
   if len(times) > 1:
     print(f"Time to JIT compile: {times[1] - times[0]}")
-    print(f"Time to train: {times[-1] - times[1]}")
+    if "training/walltime" in latest_progress_metrics:
+      print(
+          "Time to train:"
+          f" {float(latest_progress_metrics['training/walltime'])}"
+      )
+    else:
+      print(f"Time to train: {times[-1] - times[1]}")
 
   print("Starting inference...")
 
@@ -479,6 +489,12 @@ def main(argv):
   jit_inference_fn = jax.jit(inference_fn)
 
   # Run evaluation rollouts.
+  rollout_length = (
+      _EPISODE_LENGTH.value
+      if _EPISODE_LENGTH.present
+      else ppo_params.episode_length
+  )
+
   def do_rollout(rng, state):
     empty_data = state.data.__class__(
         **{k: None for k in state.data.__annotations__}
@@ -505,7 +521,7 @@ def main(argv):
       return (state, rng), traj_data
 
     _, traj = jax.lax.scan(
-        step, (state, rng), None, length=_EPISODE_LENGTH.value
+        step, (state, rng), None, length=rollout_length
     )
     return traj
 
@@ -519,7 +535,7 @@ def main(argv):
     t = jax.tree.map(lambda x, i=i: x[i], traj_stacked)
     trajectories[i] = [
         jax.tree.map(lambda x, j=j: x[j], t)
-        for j in range(_EPISODE_LENGTH.value)
+        for j in range(rollout_length)
     ]
 
   # Render and save the rollout.

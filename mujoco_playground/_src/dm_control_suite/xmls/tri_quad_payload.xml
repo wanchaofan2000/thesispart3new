@@ -1,0 +1,100 @@
+<mujoco model="tri_quad_payload">
+  <include file="./common/visual.xml"/>
+  <include file="./common/materials.xml"/>
+
+  <option timestep="0.004" gravity="0 0 -9.81" iterations="8" ls_iterations="12">
+    <flag contact="disable"/>
+  </option>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <general ctrllimited="true"/>
+    <default class="rope">
+      <tendon width="0.003" stiffness="120" damping="2.0" springlength="0.82" rgba="0.8 0.8 0.8 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="light" diffuse=".7 .7 .7" pos="0 0 4" dir="0 0 -1"/>
+    <geom name="ground" type="plane" size="6 6 0.1" material="grid"/>
+    <camera name="tracking" pos="-3 0 1.8" xyaxes="0 -1 0 0.3 0 0.95" mode="trackcom"/>
+    <camera name="fixed" pos="0 -4 2.0" xyaxes="1 0 0 0 0.5 0.866"/>
+
+    <body name="target" pos="0 0 1.2" mocap="true">
+      <geom name="target" type="sphere" size="0.07" material="target"/>
+    </body>
+
+    <body name="payload" pos="0 0 1.0">
+      <joint name="payload_root" type="free" damping="0.12"/>
+      <inertial pos="0 0 0" mass="0.6" diaginertia="0.01 0.01 0.01"/>
+      <geom name="payload_geom" type="sphere" size="0.09" material="effector"/>
+      <site name="payload_center" pos="0 0 0" size="0.012"/>
+    </body>
+
+    <body name="uav_1" pos="0.55 0.0 1.55">
+      <joint name="uav_1_root" type="free" damping="0.15"/>
+      <inertial pos="0 0 0" mass="0.9" diaginertia="0.02 0.02 0.04"/>
+      <geom name="uav_1_body" type="box" size="0.12 0.12 0.04" material="self"/>
+      <geom name="uav_1_arm_x" type="capsule" fromto="-0.22 0 0 0.22 0 0" size="0.01" material="self"/>
+      <geom name="uav_1_arm_y" type="capsule" fromto="0 -0.22 0 0 0.22 0" size="0.01" material="self"/>
+      <site name="uav_1_center" pos="0 0 0" size="0.01"/>
+    </body>
+
+    <body name="uav_2" pos="-0.275 0.476 1.55">
+      <joint name="uav_2_root" type="free" damping="0.15"/>
+      <inertial pos="0 0 0" mass="0.9" diaginertia="0.02 0.02 0.04"/>
+      <geom name="uav_2_body" type="box" size="0.12 0.12 0.04" material="self"/>
+      <geom name="uav_2_arm_x" type="capsule" fromto="-0.22 0 0 0.22 0 0" size="0.01" material="self"/>
+      <geom name="uav_2_arm_y" type="capsule" fromto="0 -0.22 0 0 0.22 0" size="0.01" material="self"/>
+      <site name="uav_2_center" pos="0 0 0" size="0.01"/>
+    </body>
+
+    <body name="uav_3" pos="-0.275 -0.476 1.55">
+      <joint name="uav_3_root" type="free" damping="0.15"/>
+      <inertial pos="0 0 0" mass="0.9" diaginertia="0.02 0.02 0.04"/>
+      <geom name="uav_3_body" type="box" size="0.12 0.12 0.04" material="self"/>
+      <geom name="uav_3_arm_x" type="capsule" fromto="-0.22 0 0 0.22 0 0" size="0.01" material="self"/>
+      <geom name="uav_3_arm_y" type="capsule" fromto="0 -0.22 0 0 0.22 0" size="0.01" material="self"/>
+      <site name="uav_3_center" pos="0 0 0" size="0.01"/>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <spatial name="rope_1" class="rope" limited="true" range="0 0.90">
+      <site site="uav_1_center"/>
+      <site site="payload_center"/>
+    </spatial>
+    <spatial name="rope_2" class="rope" limited="true" range="0 0.90">
+      <site site="uav_2_center"/>
+      <site site="payload_center"/>
+    </spatial>
+    <spatial name="rope_3" class="rope" limited="true" range="0 0.90">
+      <site site="uav_3_center"/>
+      <site site="payload_center"/>
+    </spatial>
+  </tendon>
+
+  <actuator>
+    <!-- Direct force / torque control on each UAV free joint. -->
+    <general name="uav_1_fx" joint="uav_1_root" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_1_fy" joint="uav_1_root" gear="0 1 0 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_1_fz" joint="uav_1_root" gear="0 0 1 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_1_tx" joint="uav_1_root" gear="0 0 0 1 0 0" ctrlrange="-2 2"/>
+    <general name="uav_1_ty" joint="uav_1_root" gear="0 0 0 0 1 0" ctrlrange="-2 2"/>
+    <general name="uav_1_tz" joint="uav_1_root" gear="0 0 0 0 0 1" ctrlrange="-2 2"/>
+
+    <general name="uav_2_fx" joint="uav_2_root" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_2_fy" joint="uav_2_root" gear="0 1 0 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_2_fz" joint="uav_2_root" gear="0 0 1 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_2_tx" joint="uav_2_root" gear="0 0 0 1 0 0" ctrlrange="-2 2"/>
+    <general name="uav_2_ty" joint="uav_2_root" gear="0 0 0 0 1 0" ctrlrange="-2 2"/>
+    <general name="uav_2_tz" joint="uav_2_root" gear="0 0 0 0 0 1" ctrlrange="-2 2"/>
+
+    <general name="uav_3_fx" joint="uav_3_root" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_3_fy" joint="uav_3_root" gear="0 1 0 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_3_fz" joint="uav_3_root" gear="0 0 1 0 0 0" ctrlrange="-20 20"/>
+    <general name="uav_3_tx" joint="uav_3_root" gear="0 0 0 1 0 0" ctrlrange="-2 2"/>
+    <general name="uav_3_ty" joint="uav_3_root" gear="0 0 0 0 1 0" ctrlrange="-2 2"/>
+    <general name="uav_3_tz" joint="uav_3_root" gear="0 0 0 0 0 1" ctrlrange="-2 2"/>
+  </actuator>
+</mujoco>

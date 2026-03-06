@@ -53,6 +53,28 @@ def brax_ppo_config(
     rl_config.num_timesteps = 100_000_000
   elif env_name == "FingerSpin":
     rl_config.discounting = 0.95
+  elif env_name.startswith("Quadrotor"):
+    rl_config.num_timesteps = 120_000_000
+    rl_config.reward_scaling = 5.0
+    rl_config.unroll_length = 20
+    rl_config.batch_size = 2048
+    rl_config.num_updates_per_batch = 8
+    rl_config.learning_rate = 3e-4
+    rl_config.entropy_cost = 3e-3
+    rl_config.discounting = 0.99
+    if impl == "jax":
+      rl_config.num_envs = 4096
+  elif env_name.startswith("TriQuadPayload"):
+    rl_config.num_timesteps = 120_000_000
+    rl_config.reward_scaling = 3.0
+    rl_config.unroll_length = 20
+    rl_config.num_minibatches = 16
+    rl_config.num_updates_per_batch = 8
+    rl_config.batch_size = 1024
+    rl_config.learning_rate = 3e-4
+    rl_config.entropy_cost = 2e-3
+    rl_config.discounting = 0.995
+    rl_config.num_envs = 512 if impl == "warp" else 4096
   elif env_name == "PendulumSwingUp":
     rl_config.action_repeat = 4
     rl_config.num_updates_per_batch = 4

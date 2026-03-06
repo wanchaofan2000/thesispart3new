@@ -164,6 +164,9 @@ def step(
     action: jax.Array,
     n_substeps: int = 1,
 ) -> mjx.Data:
+  if n_substeps == 1:
+    return mjx.step(model, data.replace(ctrl=action))
+
   def single_step(data, _):
     data = data.replace(ctrl=action)
     data = mjx.step(model, data)
@@ -227,6 +230,8 @@ class MjxEnv(abc.ABC):
 
     self._ctrl_dt = config.ctrl_dt
     self._sim_dt = config.sim_dt
+    self._n_substeps = int(round(self._ctrl_dt / self._sim_dt))
+    self._observation_size_cache: Optional[ObservationSize] = None
 
   @abc.abstractmethod
   def reset(self, rng: jax.Array) -> State:
@@ -269,15 +274,21 @@ class MjxEnv(abc.ABC):
   @property
   def n_substeps(self) -> int:
     """Number of sim steps per control step."""
-    return int(round(self.dt / self.sim_dt))
+    return self._n_substeps
 
   @property
   def observation_size(self) -> ObservationSize:
+    if self._observation_size_cache is not None:
+      return self._observation_size_cache
+
     abstract_state = jax.eval_shape(self.reset, jax.random.PRNGKey(0))
     obs = abstract_state.obs
     if isinstance(obs, Mapping):
-      return jax.tree_util.tree_map(lambda x: x.shape, obs)
-    return obs.shape[-1]
+      obs_size = jax.tree_util.tree_map(lambda x: x.shape, obs)
+    else:
+      obs_size = obs.shape[-1]
+    self._observation_size_cache = obs_size
+    return obs_size
 
   @property
   def model_assets(self) -> Dict[str, Any]:

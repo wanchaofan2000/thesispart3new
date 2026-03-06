@@ -1,0 +1,38 @@
+<mujoco model="quadrotor">
+  <include file="./common/visual.xml"/>
+  <include file="./common/materials.xml"/>
+
+  <option timestep="0.005" gravity="0 0 -9.81" iterations="2" ls_iterations="6">
+    <flag contact="disable" eulerdamp="disable"/>
+  </option>
+
+  <default>
+    <general ctrllimited="true"/>
+  </default>
+
+  <worldbody>
+    <light name="light" diffuse=".7 .7 .7" pos="0 0 3" dir="0 0 -1"/>
+    <geom name="ground" type="plane" size="4 4 0.1" material="grid"/>
+    <camera name="tracking" pos="-2 0 1.2" xyaxes="0 -1 0 0.3 0 0.95" mode="trackcom"/>
+    <camera name="fixed" pos="0 -3 1.5" xyaxes="1 0 0 0 0.5 0.866"/>
+
+    <body name="target" pos="0 0 1" mocap="true">
+      <geom name="target" type="sphere" size="0.08" material="target"/>
+    </body>
+
+    <body name="quadrotor" pos="0 0 1">
+      <joint name="root" type="free" damping="0.01"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.02"/>
+      <geom name="body" type="box" size="0.1 0.1 0.03" material="self"/>
+      <geom name="arm_x" type="capsule" fromto="-0.18 0 0 0.18 0 0" size="0.01" material="self"/>
+      <geom name="arm_y" type="capsule" fromto="0 -0.18 0 0 0.18 0" size="0.01" material="self"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <general name="thrust" joint="root" gear="0 0 30 0 0 0" ctrlrange="-1 1"/>
+    <general name="roll_torque" joint="root" gear="0 0 0 1.5 0 0" ctrlrange="-1 1"/>
+    <general name="pitch_torque" joint="root" gear="0 0 0 0 1.5 0" ctrlrange="-1 1"/>
+    <general name="yaw_torque" joint="root" gear="0 0 0 0 0 0.8" ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
