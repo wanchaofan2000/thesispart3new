@@ -55,6 +55,7 @@ class TestSuite(parameterized.TestCase):
     self.assertNotIn("rope_nominal_length", cfg_dict)
     self.assertNotIn("rope_angle_target_deg", cfg_dict)
     self.assertIn("reward/pbrs", state.metrics)
+    self.assertIn("reward/refine", state.metrics)
     self.assertTrue(bool(jp.isfinite(state.reward)))
 
 

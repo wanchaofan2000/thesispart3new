@@ -77,10 +77,12 @@ def default_config() -> config_dict.ConfigDict:
       delta_v=0.15,
       delta_omega=0.60,
       success_hold_time=1.0,
+      refine_window_time=0.5,
       success_reward=10.0,
       failure_penalty=10.0,
       time_penalty=0.01,
       # Penalties.
+      w_refine=1.0,
       w_omega=0.01,
       w_att=0.20,
       w_maxf=0.002,
@@ -88,6 +90,7 @@ def default_config() -> config_dict.ConfigDict:
       w_tau=0.01,
       w_delta_f=0.002,
       w_delta_tau=0.02,
+      refine_log_epsilon=0.01,
       # Termination thresholds.
       min_uav_z=0.10,
       min_payload_z=0.10,
@@ -269,6 +272,9 @@ class Hover(mjx_env.MjxEnv):
     self._success_hold_steps = max(
         1, math.ceil(float(self._config.success_hold_time) / self.dt)
     )
+    self._refine_window_steps = max(
+        1, math.ceil(float(self._config.refine_window_time) / self.dt)
+    )
 
   def _check_direct_actuator_gears(
       self,
@@ -420,9 +426,11 @@ class Hover(mjx_env.MjxEnv):
     info = {
         "step_count": jp.zeros((), dtype=jp.int32),
         "obs_hist": obs_hist,
+        "prev_pos_error": task["pos_error"],
         "prev_potential": task["potential"],
         "prev_force_cmd": jp.zeros((self._num_uavs, 3)),
         "prev_torque_cmd": jp.zeros((self._num_uavs, 3)),
+        "refine_steps_left": jp.zeros((), dtype=jp.int32),
         "success_hold_count": jp.zeros((), dtype=jp.int32),
     }
 
@@ -457,7 +465,29 @@ class Hover(mjx_env.MjxEnv):
         state.info["success_hold_count"] + 1,
         jp.zeros_like(state.info["success_hold_count"]),
     )
-    success = success_hold_count >= self._success_hold_steps
+    refine_ready = stable & (success_hold_count >= self._success_hold_steps)
+    refine_start = refine_ready & (state.info["refine_steps_left"] == 0)
+    refine_continue = refine_ready & (state.info["refine_steps_left"] > 0)
+    refine_active = refine_start | refine_continue
+    refine_steps_left = jp.where(
+        refine_start,
+        jp.array(self._refine_window_steps, dtype=jp.int32),
+        jp.where(
+            refine_continue,
+            jp.maximum(state.info["refine_steps_left"] - 1, 0),
+            jp.zeros_like(state.info["refine_steps_left"]),
+        ),
+    )
+    success = refine_continue & (state.info["refine_steps_left"] == 1)
+    r_refine = jp.where(
+        refine_active,
+        self._config.w_refine
+        * (
+            jp.log(state.info["prev_pos_error"] + self._config.refine_log_epsilon)
+            - jp.log(task["pos_error"] + self._config.refine_log_epsilon)
+        ),
+        0.0,
+    )
     timeout = (step_count >= self._config.episode_length) & (~success) & (
         ~failure["failure"]
     )
@@ -468,6 +498,7 @@ class Hover(mjx_env.MjxEnv):
     )
     total_reward = (
         reward_terms["r_pbrs"]
+        + r_refine
         + success_reward
         + failure_reward
         - time_penalty
@@ -481,6 +512,7 @@ class Hover(mjx_env.MjxEnv):
     metrics = state.metrics
     metrics.update({
         "reward/pbrs": reward_terms["r_pbrs"],
+        "reward/refine": r_refine,
         "reward/success": success_reward,
         "reward/failure": failure_reward,
         "reward/time": time_penalty,
@@ -494,6 +526,8 @@ class Hover(mjx_env.MjxEnv):
         "task/vel_error": task["vel_error"],
         "task/max_uav_omega": task["max_uav_omega"],
         "task/max_rope_angle_deg": task["max_rope_angle"] * 180.0 / jp.pi,
+        "phase/refine_active": refine_active.astype(jp.float32),
+        "phase/refine_steps_left": refine_steps_left.astype(jp.float32),
         "done/success": success.astype(jp.float32),
         "done/failure": failure["failure"].astype(jp.float32),
         "done/timeout": timeout.astype(jp.float32),
@@ -513,9 +547,11 @@ class Hover(mjx_env.MjxEnv):
         [state.info["obs_hist"][1:], base_obs[None, :]], axis=0
     )
     info["obs_hist"] = obs_hist
+    info["prev_pos_error"] = task["pos_error"]
     info["prev_potential"] = task["potential"]
     info["prev_force_cmd"] = force_cmd
     info["prev_torque_cmd"] = torque_cmd
+    info["refine_steps_left"] = refine_steps_left
     info["success_hold_count"] = success_hold_count
 
     done = (success | failure["failure"] | timeout).astype(jp.float32)
@@ -526,6 +562,7 @@ class Hover(mjx_env.MjxEnv):
     zero = jp.zeros(())
     return {
         "reward/pbrs": zero,
+        "reward/refine": zero,
         "reward/success": zero,
         "reward/failure": zero,
         "reward/time": zero,
@@ -539,6 +576,8 @@ class Hover(mjx_env.MjxEnv):
         "task/vel_error": task["vel_error"],
         "task/max_uav_omega": task["max_uav_omega"],
         "task/max_rope_angle_deg": task["max_rope_angle"] * 180.0 / jp.pi,
+        "phase/refine_active": zero,
+        "phase/refine_steps_left": zero,
         "done/success": zero,
         "done/failure": zero,
         "done/timeout": zero,
@@ -668,7 +707,6 @@ class Hover(mjx_env.MjxEnv):
     attitude_util = jp.square(task["roll"] / (self._attitude_limit + 1e-6)) + jp.square(
         task["pitch"] / (self._attitude_limit + 1e-6)
     )
-
     return {
         "r_pbrs": self._config.gamma_pbrs * task["potential"]
         - info["prev_potential"],
