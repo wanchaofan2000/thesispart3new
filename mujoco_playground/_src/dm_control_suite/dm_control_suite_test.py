@@ -36,6 +36,27 @@ class TestSuite(parameterized.TestCase):
     self.assertEqual(state.obs.shape[0], env.observation_size)
     self.assertFalse(jp.isnan(state.data.qpos).any())
 
+  def test_tri_quad_payload_refactor_contract(self) -> None:
+    env = dm_control_suite.load("TriQuadPayload")
+    cfg = dm_control_suite.get_default_config("TriQuadPayload")
+    state = jax.jit(env.reset)(jax.random.PRNGKey(0))
+    state = jax.jit(env.step)(state, jp.zeros(env.action_size))
+    cfg_dict = cfg.to_dict()
+    obs_history = cfg_dict["obs_history"]
+
+    self.assertEqual(env.action_size, 18)
+    self.assertEqual(obs_history, 3)
+    self.assertEqual(state.obs.shape[0] % obs_history, 0)
+    self.assertNotIn("formation_rope_length", cfg_dict)
+    self.assertNotIn("formation_rope_angle_deg", cfg_dict)
+    self.assertNotIn("formation_scale_min", cfg_dict)
+    self.assertNotIn("formation_scale_max", cfg_dict)
+    self.assertNotIn("formation_yaw_jitter_deg", cfg_dict)
+    self.assertNotIn("rope_nominal_length", cfg_dict)
+    self.assertNotIn("rope_angle_target_deg", cfg_dict)
+    self.assertIn("reward/pbrs", state.metrics)
+    self.assertTrue(bool(jp.isfinite(state.reward)))
+
 
 if __name__ == "__main__":
   absltest.main()
