@@ -31,6 +31,8 @@ _XML_PATH = (
 )
 _UAV_BODIES = ("uav_1", "uav_2", "uav_3")
 _UAV_ROOT_JOINTS = ("uav_1_root", "uav_2_root", "uav_3_root")
+_NUM_MOTORS_PER_UAV = 4
+_ROTOR_SPIN_SIGNS = (1.0, -1.0, 1.0, -1.0)
 _RESET_ROPE_LENGTH = 0.78
 _RESET_ROPE_ANGLE_DEG = 30.0
 _RESET_FORMATION_SCALE_MIN = 0.90
@@ -67,29 +69,53 @@ def default_config() -> config_dict.ConfigDict:
       uav_init_lin_vel_std=0.10,
       uav_init_ang_vel_std=0.12,
       uav_init_rel_dist_max=0.89,
-      # PBRS reward.
-      gamma_pbrs=0.99,
+      # Rotor model and wrench-to-motor mixer.
+      motor_arm_length=0.22,
+      motor_thrust_coeff=1e-5,
+      motor_torque_coeff=8e-7,
+      motor_max_thrust=10.0,
+      collective_thrust_min=0.0,
+      collective_thrust_max=20.0,
+      collective_thrust_action_delta=6.0,
+      roll_pitch_torque_max=2.0,
+      yaw_torque_max=0.8,
+      yaw_cmd_max=0.75,
+      commanded_attitude_limit_deg=30.0,
+      attitude_kp_xy=2.8,
+      attitude_kp_z=1.4,
+      attitude_kd_xy=0.18,
+      attitude_kd_z=0.10,
+      # Progress shaping.
       pbrs_epsilon=0.05,
       w_p=3.0,
       w_v=0.5,
       # Success / failure.
-      delta_p=0.12,
-      delta_v=0.15,
-      delta_omega=0.60,
-      success_hold_time=1.0,
-      refine_window_time=0.5,
-      success_reward=10.0,
+      delta_p=0.18,
+      delta_v=0.25,
+      delta_omega=1.0,
+      success_hold_time=0.5,
+      refine_window_time=0.2,
+      success_reward=50.0,
       failure_penalty=10.0,
-      time_penalty=0.01,
+      time_penalty=0.005,
       # Penalties.
-      w_refine=1.0,
-      w_omega=0.01,
-      w_att=0.20,
-      w_maxf=0.002,
-      w_f=0.001,
-      w_tau=0.01,
-      w_delta_f=0.002,
-      w_delta_tau=0.02,
+      w_refine=1.5,
+      w_progress_pos=2.0,
+      progress_pos_clip=0.05,
+      w_track_pos=0.05,
+      w_track_vel=0.015,
+      w_track_rope=0.01,
+      track_pos_decay=2.0,
+      track_vel_decay=4.0,
+      track_rope_decay=2.5,
+      track_secondary_pos_gate_decay=3.0,
+      w_omega=0.005,
+      w_att=0.03,
+      w_maxf=0.001,
+      w_f=0.0002,
+      w_tau=0.002,
+      w_delta_f=0.0005,
+      w_delta_tau=0.005,
       refine_log_epsilon=0.01,
       # Termination thresholds.
       min_uav_z=0.10,
@@ -126,8 +152,28 @@ def _rotation_to_roll_pitch(rot: jax.Array) -> tuple[jax.Array, jax.Array]:
   return roll, pitch
 
 
+def _safe_normalize(
+    vec: jax.Array, fallback: jax.Array, eps: float = 1e-6
+) -> tuple[jax.Array, jax.Array]:
+  fallback = jp.asarray(fallback, dtype=vec.dtype)
+  fallback = jp.broadcast_to(fallback, vec.shape)
+  fallback_norm = jp.linalg.norm(fallback, axis=-1, keepdims=True)
+  fallback = fallback / jp.maximum(fallback_norm, eps)
+
+  vec_norm = jp.linalg.norm(vec, axis=-1, keepdims=True)
+  normalized = vec / jp.maximum(vec_norm, eps)
+  normalized = jp.where(vec_norm > eps, normalized, fallback)
+  return normalized, vec_norm[..., 0]
+
+
+def _vee_map(skew_mat: jax.Array) -> jax.Array:
+  return jp.stack(
+      [skew_mat[..., 2, 1], skew_mat[..., 0, 2], skew_mat[..., 1, 0]], axis=-1
+  )
+
+
 class Hover(mjx_env.MjxEnv):
-  """Centralized tri-UAV payload task with direct force and torque control."""
+  """Centralized tri-UAV payload task with mixer-based quadrotor actuation."""
 
   def __init__(
       self,
@@ -146,15 +192,80 @@ class Hover(mjx_env.MjxEnv):
         _XML_PATH.read_text(), self._model_assets
     )
     self._mj_model.opt.timestep = self.sim_dt
+    self._configure_rotor_model()
     self._mjx_model = mjx.put_model(self._mj_model, impl=self._config.impl)
     self._post_init()
 
+  def _configure_rotor_model(self) -> None:
+    arm = float(self._config.motor_arm_length)
+    yaw_moment_per_thrust = (
+        float(self._config.motor_torque_coeff) / float(self._config.motor_thrust_coeff)
+    )
+    rotor_positions = (
+        (arm, 0.0, 0.0),
+        (0.0, arm, 0.0),
+        (-arm, 0.0, 0.0),
+        (0.0, -arm, 0.0),
+    )
+
+    for i in range(1, len(_UAV_BODIES) + 1):
+      for j, (pos, spin_sign) in enumerate(
+          zip(rotor_positions, _ROTOR_SPIN_SIGNS), start=1
+      ):
+        site_id = self._mj_model.site(f"uav_{i}_rotor_{j}").id
+        actuator_id = self._mj_model.actuator(f"uav_{i}_motor_{j}").id
+        self._mj_model.site_pos[site_id] = pos
+        self._mj_model.actuator_ctrlrange[actuator_id, 0] = 0.0
+        self._mj_model.actuator_ctrlrange[actuator_id, 1] = float(
+            self._config.motor_max_thrust
+        )
+        self._mj_model.actuator_gear[actuator_id, :6] = [
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            spin_sign * yaw_moment_per_thrust,
+        ]
+
   def _post_init(self) -> None:
     self._num_uavs = len(_UAV_BODIES)
-    self._action_size = self._num_uavs * 6
+    self._action_size = self._num_uavs * 4
+    self._num_motors_per_uav = _NUM_MOTORS_PER_UAV
     self._obs_history = int(self._config.obs_history)
     if self._obs_history < 1:
       raise ValueError("obs_history must be at least 1.")
+    if self._config.motor_thrust_coeff <= 0.0:
+      raise ValueError("motor_thrust_coeff must be positive.")
+    if self._config.motor_torque_coeff <= 0.0:
+      raise ValueError("motor_torque_coeff must be positive.")
+    if self._config.motor_max_thrust <= 0.0:
+      raise ValueError("motor_max_thrust must be positive.")
+    if self._config.collective_thrust_min < 0.0:
+      raise ValueError("collective_thrust_min must be non-negative.")
+    if self._config.collective_thrust_max <= self._config.collective_thrust_min:
+      raise ValueError(
+          "collective_thrust_max must be greater than collective_thrust_min."
+      )
+    if self._config.collective_thrust_action_delta <= 0.0:
+      raise ValueError("collective_thrust_action_delta must be positive.")
+    if self._config.yaw_cmd_max <= 0.0:
+      raise ValueError("yaw_cmd_max must be positive.")
+    if (
+        self._config.commanded_attitude_limit_deg <= 0.0
+        or self._config.commanded_attitude_limit_deg
+        >= self._config.attitude_limit_deg
+    ):
+      raise ValueError(
+          "commanded_attitude_limit_deg must be in (0, attitude_limit_deg)."
+      )
+    if (
+        self._config.attitude_kp_xy <= 0.0
+        or self._config.attitude_kp_z <= 0.0
+        or self._config.attitude_kd_xy <= 0.0
+        or self._config.attitude_kd_z <= 0.0
+    ):
+      raise ValueError("SE(3) attitude gains must be positive.")
 
     self._payload_body_id = self.mj_model.body("payload").id
     payload_joint_id = self.mj_model.joint("payload_root").id
@@ -164,6 +275,17 @@ class Hover(mjx_env.MjxEnv):
 
     self._uav_body_ids = tuple(self.mj_model.body(name).id for name in _UAV_BODIES)
     self._uav_body_ids_arr = jp.array(self._uav_body_ids, dtype=jp.int32)
+    self._gravity_mag = abs(float(self.mj_model.opt.gravity[2]))
+    payload_mass = jp.array(
+        self.mj_model.body_mass[self._payload_body_id], dtype=jp.float32
+    )
+    self._uav_masses = jp.array(
+        [self.mj_model.body_mass[body_id] for body_id in self._uav_body_ids],
+        dtype=jp.float32,
+    )
+    self._hover_force_nominal = self._gravity_mag * (
+        self._uav_masses + payload_mass / self._num_uavs
+    )
     self._uav_qposadr = tuple(
         int(self.mj_model.jnt_qposadr[self.mj_model.joint(name).id])
         for name in _UAV_ROOT_JOINTS
@@ -181,68 +303,152 @@ class Hover(mjx_env.MjxEnv):
         dtype=jp.int32,
     )
 
-    force_act_ids = []
-    torque_act_ids = []
+    motor_act_ids = []
     for i in range(1, self._num_uavs + 1):
-      force_act_ids.append([
-          self.mj_model.actuator(f"uav_{i}_fx").id,
-          self.mj_model.actuator(f"uav_{i}_fy").id,
-          self.mj_model.actuator(f"uav_{i}_fz").id,
+      motor_act_ids.append([
+          self.mj_model.actuator(f"uav_{i}_motor_{j}").id
+          for j in range(1, self._num_motors_per_uav + 1)
       ])
-      torque_act_ids.append([
-          self.mj_model.actuator(f"uav_{i}_tx").id,
-          self.mj_model.actuator(f"uav_{i}_ty").id,
-          self.mj_model.actuator(f"uav_{i}_tz").id,
-      ])
-    self._force_actuator_ids = jp.array(force_act_ids, dtype=jp.int32)
-    self._torque_actuator_ids = jp.array(torque_act_ids, dtype=jp.int32)
-    self._force_actuator_ids_flat = self._force_actuator_ids.reshape((-1,))
-    self._torque_actuator_ids_flat = self._torque_actuator_ids.reshape((-1,))
+    self._motor_actuator_ids = jp.array(motor_act_ids, dtype=jp.int32)
+    self._motor_actuator_ids_flat = self._motor_actuator_ids.reshape((-1,))
 
-    self._force_ctrl_min = jp.array(
+    self._motor_thrust_min = jp.array(
         [
             [self.mj_model.actuator_ctrlrange[int(act_id), 0] for act_id in ids]
-            for ids in force_act_ids
+            for ids in motor_act_ids
         ],
         dtype=jp.float32,
     )
-    self._force_ctrl_max = jp.array(
+    self._motor_thrust_max = jp.array(
         [
             [self.mj_model.actuator_ctrlrange[int(act_id), 1] for act_id in ids]
-            for ids in force_act_ids
+            for ids in motor_act_ids
         ],
         dtype=jp.float32,
     )
-    self._torque_ctrl_min = jp.array(
-        [
-            [self.mj_model.actuator_ctrlrange[int(act_id), 0] for act_id in ids]
-            for ids in torque_act_ids
-        ],
+    self._motor_thrust_scale = jp.maximum(
+        jp.abs(self._motor_thrust_min), jp.abs(self._motor_thrust_max)
+    )
+    self._motor_omega_min = jp.sqrt(
+        jp.maximum(self._motor_thrust_min, 0.0) / self._config.motor_thrust_coeff
+    )
+    self._motor_omega_max = jp.sqrt(
+        jp.maximum(self._motor_thrust_max, 0.0) / self._config.motor_thrust_coeff
+    )
+
+    self._collective_thrust_ctrl_min = jp.full(
+        (self._num_uavs,),
+        self._config.collective_thrust_min,
         dtype=jp.float32,
     )
-    self._torque_ctrl_max = jp.array(
-        [
-            [self.mj_model.actuator_ctrlrange[int(act_id), 1] for act_id in ids]
-            for ids in torque_act_ids
-        ],
+    self._collective_thrust_ctrl_max = jp.full(
+        (self._num_uavs,),
+        self._config.collective_thrust_max,
         dtype=jp.float32,
+    )
+    self._collective_thrust_ctrl_mid = 0.5 * (
+        self._collective_thrust_ctrl_min + self._collective_thrust_ctrl_max
+    )
+    self._collective_thrust_ctrl_half_range = 0.5 * (
+        self._collective_thrust_ctrl_max - self._collective_thrust_ctrl_min
+    )
+    self._collective_thrust_ctrl_scale = jp.maximum(
+        jp.abs(self._collective_thrust_ctrl_min),
+        jp.abs(self._collective_thrust_ctrl_max),
+    )
+    attitude_limit = self._config.attitude_limit_deg * jp.pi / 180.0
+    commanded_attitude_limit = (
+        self._config.commanded_attitude_limit_deg * jp.pi / 180.0
+    )
+    force_xy_limit = self._hover_force_nominal * jp.tan(commanded_attitude_limit)
+    force_xy_limit = jp.minimum(
+        force_xy_limit,
+        self._config.collective_thrust_max * jp.sin(commanded_attitude_limit),
+    )
+    thrust_action_delta = jp.full(
+        (self._num_uavs,),
+        self._config.collective_thrust_action_delta,
+        dtype=jp.float32,
+    )
+    force_z_mid = jp.clip(
+        self._hover_force_nominal,
+        self._config.collective_thrust_min,
+        self._config.collective_thrust_max,
+    )
+    force_z_min = jp.clip(
+        force_z_mid - thrust_action_delta,
+        self._config.collective_thrust_min,
+        self._config.collective_thrust_max,
+    )
+    force_z_max = jp.clip(
+        force_z_mid + thrust_action_delta,
+        self._config.collective_thrust_min,
+        self._config.collective_thrust_max,
+    )
+    self._force_ctrl_min = jp.stack(
+        [-force_xy_limit, -force_xy_limit, force_z_min], axis=1
+    )
+    self._force_ctrl_max = jp.stack(
+        [force_xy_limit, force_xy_limit, force_z_max], axis=1
     )
     self._force_ctrl_mid = 0.5 * (self._force_ctrl_min + self._force_ctrl_max)
     self._force_ctrl_half_range = 0.5 * (
         self._force_ctrl_max - self._force_ctrl_min
     )
+    self._force_ctrl_scale = jp.maximum(
+        jp.abs(self._force_ctrl_min), jp.abs(self._force_ctrl_max)
+    )
+
+    self._yaw_ctrl_min = jp.full(
+        (self._num_uavs,), -self._config.yaw_cmd_max, dtype=jp.float32
+    )
+    self._yaw_ctrl_max = jp.full(
+        (self._num_uavs,), self._config.yaw_cmd_max, dtype=jp.float32
+    )
+    self._yaw_ctrl_mid = jp.zeros((self._num_uavs,), dtype=jp.float32)
+    self._yaw_ctrl_half_range = jp.full(
+        (self._num_uavs,), self._config.yaw_cmd_max, dtype=jp.float32
+    )
+    self._yaw_ctrl_scale = jp.maximum(
+        jp.abs(self._yaw_ctrl_min), jp.abs(self._yaw_ctrl_max)
+    )
+
+    torque_limit = jp.array(
+        [
+            self._config.roll_pitch_torque_max,
+            self._config.roll_pitch_torque_max,
+            self._config.yaw_torque_max,
+        ],
+        dtype=jp.float32,
+    )
+    self._torque_ctrl_min = -jp.tile(torque_limit[None, :], (self._num_uavs, 1))
+    self._torque_ctrl_max = jp.tile(torque_limit[None, :], (self._num_uavs, 1))
     self._torque_ctrl_mid = 0.5 * (self._torque_ctrl_min + self._torque_ctrl_max)
     self._torque_ctrl_half_range = 0.5 * (
         self._torque_ctrl_max - self._torque_ctrl_min
-    )
-    self._force_ctrl_scale = jp.maximum(
-        jp.abs(self._force_ctrl_min), jp.abs(self._force_ctrl_max)
     )
     self._torque_ctrl_scale = jp.maximum(
         jp.abs(self._torque_ctrl_min), jp.abs(self._torque_ctrl_max)
     )
 
-    self._check_direct_actuator_gears(force_act_ids, torque_act_ids)
+    self._motor_spin_signs = jp.array(_ROTOR_SPIN_SIGNS, dtype=jp.float32)
+    self._yaw_moment_per_thrust = (
+        self._config.motor_torque_coeff / self._config.motor_thrust_coeff
+    )
+    arm = jp.array(self._config.motor_arm_length, dtype=jp.float32)
+    yaw_row = self._motor_spin_signs * self._yaw_moment_per_thrust
+    self._allocation_matrix = jp.array(
+        [
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0, arm, 0.0, -arm],
+            [-arm, 0.0, arm, 0.0],
+            yaw_row,
+        ],
+        dtype=jp.float32,
+    )
+    self._allocation_inv = jp.linalg.inv(self._allocation_matrix)
+
+    self._check_motor_actuator_gears(motor_act_ids)
 
     rope_angle = _RESET_ROPE_ANGLE_DEG * jp.pi / 180.0
     formation_radius = _RESET_ROPE_LENGTH * jp.sin(rope_angle)
@@ -268,7 +474,28 @@ class Hover(mjx_env.MjxEnv):
     self._uav_pair_j = jp.array([1, 2, 2], dtype=jp.int32)
     self._state_abs_threshold = float(self._config.state_abs_threshold)
     self._max_rope_angle = self._config.rope_angle_max_deg * jp.pi / 180.0
-    self._attitude_limit = self._config.attitude_limit_deg * jp.pi / 180.0
+    self._attitude_limit = attitude_limit
+    self._commanded_attitude_limit = commanded_attitude_limit
+    self._attitude_soft_range = jp.maximum(
+        self._attitude_limit - self._commanded_attitude_limit,
+        5.0 * jp.pi / 180.0,
+    )
+    self._attitude_kp = jp.array(
+        [
+            self._config.attitude_kp_xy,
+            self._config.attitude_kp_xy,
+            self._config.attitude_kp_z,
+        ],
+        dtype=jp.float32,
+    )
+    self._attitude_kd = jp.array(
+        [
+            self._config.attitude_kd_xy,
+            self._config.attitude_kd_xy,
+            self._config.attitude_kd_z,
+        ],
+        dtype=jp.float32,
+    )
     self._success_hold_steps = max(
         1, math.ceil(float(self._config.success_hold_time) / self.dt)
     )
@@ -276,37 +503,24 @@ class Hover(mjx_env.MjxEnv):
         1, math.ceil(float(self._config.refine_window_time) / self.dt)
     )
 
-  def _check_direct_actuator_gears(
-      self,
-      force_act_ids: list[list[int]],
-      torque_act_ids: list[list[int]],
+  def _check_motor_actuator_gears(
+      self, motor_act_ids: list[list[int]]
   ) -> None:
-    expected_force = jp.array([
-        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-    ])
-    expected_torque = jp.array([
-        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    expected_motor = jp.stack([
+        jp.array([0.0, 0.0, 1.0, 0.0, 0.0, sign * self._yaw_moment_per_thrust])
+        for sign in _ROTOR_SPIN_SIGNS
     ])
 
-    force_gears = jp.array([
+    motor_gears = jp.array([
         [self.mj_model.actuator_gear[int(act_id), :6] for act_id in ids]
-        for ids in force_act_ids
-    ])
-    torque_gears = jp.array([
-        [self.mj_model.actuator_gear[int(act_id), :6] for act_id in ids]
-        for ids in torque_act_ids
+        for ids in motor_act_ids
     ])
 
-    force_err = float(jp.max(jp.abs(force_gears - expected_force[None, :, :])))
-    torque_err = float(jp.max(jp.abs(torque_gears - expected_torque[None, :, :])))
-    if force_err > 1e-6 or torque_err > 1e-6:
+    motor_err = float(jp.max(jp.abs(motor_gears - expected_motor[None, :, :])))
+    if motor_err > 1e-6:
       raise ValueError(
-          "Unexpected direct-control actuator gears. "
-          f"force_err={force_err:.3e}, torque_err={torque_err:.3e}"
+          "Unexpected rotor actuator gears. "
+          f"motor_err={motor_err:.3e}"
       )
 
   def reset(self, rng: jax.Array) -> mjx_env.State:
@@ -428,8 +642,9 @@ class Hover(mjx_env.MjxEnv):
         "obs_hist": obs_hist,
         "prev_pos_error": task["pos_error"],
         "prev_potential": task["potential"],
-        "prev_force_cmd": jp.zeros((self._num_uavs, 3)),
+        "prev_collective_thrust_cmd": jp.zeros((self._num_uavs,)),
         "prev_torque_cmd": jp.zeros((self._num_uavs, 3)),
+        "prev_motor_omega": jp.zeros((self._num_uavs, self._num_motors_per_uav)),
         "refine_steps_left": jp.zeros((), dtype=jp.int32),
         "success_hold_count": jp.zeros((), dtype=jp.int32),
     }
@@ -440,15 +655,18 @@ class Hover(mjx_env.MjxEnv):
 
   def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:
     time_penalty = jp.array(self._config.time_penalty, dtype=jp.float32)
-    action = jp.clip(action, -1.0, 1.0).reshape((self._num_uavs, 6))
-    ctrl_action, force_cmd, torque_cmd = self._action_to_ctrl(action)
+    action = jp.clip(action, -1.0, 1.0).reshape((self._num_uavs, 4))
+    ctrl_action, collective_thrust_cmd, torque_cmd, motor_omega, motor_thrust = (
+        self._action_to_ctrl(action, state.data)
+    )
     data = mjx_env.step(self.mjx_model, state.data, ctrl_action, self.n_substeps)
 
     task = self._get_task_state(data)
     reward_terms = self._get_reward_terms(
         task=task,
-        force_cmd=force_cmd,
+        collective_thrust_cmd=collective_thrust_cmd,
         torque_cmd=torque_cmd,
+        motor_thrust=motor_thrust,
         info=state.info,
     )
 
@@ -498,6 +716,8 @@ class Hover(mjx_env.MjxEnv):
     )
     total_reward = (
         reward_terms["r_pbrs"]
+        + reward_terms["r_progress_pos"]
+        + reward_terms["r_track"]
         + r_refine
         + success_reward
         + failure_reward
@@ -512,6 +732,8 @@ class Hover(mjx_env.MjxEnv):
     metrics = state.metrics
     metrics.update({
         "reward/pbrs": reward_terms["r_pbrs"],
+        "reward/progress_pos": reward_terms["r_progress_pos"],
+        "reward/track": reward_terms["r_track"],
         "reward/refine": r_refine,
         "reward/success": success_reward,
         "reward/failure": failure_reward,
@@ -525,6 +747,7 @@ class Hover(mjx_env.MjxEnv):
         "task/pos_error": task["pos_error"],
         "task/vel_error": task["vel_error"],
         "task/max_uav_omega": task["max_uav_omega"],
+        "task/max_motor_omega": jp.max(motor_omega),
         "task/max_rope_angle_deg": task["max_rope_angle"] * 180.0 / jp.pi,
         "phase/refine_active": refine_active.astype(jp.float32),
         "phase/refine_steps_left": refine_steps_left.astype(jp.float32),
@@ -549,8 +772,9 @@ class Hover(mjx_env.MjxEnv):
     info["obs_hist"] = obs_hist
     info["prev_pos_error"] = task["pos_error"]
     info["prev_potential"] = task["potential"]
-    info["prev_force_cmd"] = force_cmd
+    info["prev_collective_thrust_cmd"] = collective_thrust_cmd
     info["prev_torque_cmd"] = torque_cmd
+    info["prev_motor_omega"] = motor_omega
     info["refine_steps_left"] = refine_steps_left
     info["success_hold_count"] = success_hold_count
 
@@ -562,6 +786,8 @@ class Hover(mjx_env.MjxEnv):
     zero = jp.zeros(())
     return {
         "reward/pbrs": zero,
+        "reward/progress_pos": zero,
+        "reward/track": zero,
         "reward/refine": zero,
         "reward/success": zero,
         "reward/failure": zero,
@@ -575,6 +801,7 @@ class Hover(mjx_env.MjxEnv):
         "task/pos_error": task["pos_error"],
         "task/vel_error": task["vel_error"],
         "task/max_uav_omega": task["max_uav_omega"],
+        "task/max_motor_omega": zero,
         "task/max_rope_angle_deg": task["max_rope_angle"] * 180.0 / jp.pi,
         "phase/refine_active": zero,
         "phase/refine_steps_left": zero,
@@ -664,60 +891,149 @@ class Hover(mjx_env.MjxEnv):
     ])
 
   def _action_to_ctrl(
-      self, action: jax.Array
-  ) -> tuple[jax.Array, jax.Array, jax.Array]:
+      self, action: jax.Array, data: mjx.Data
+  ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     force_cmd = self._force_ctrl_mid + action[:, :3] * self._force_ctrl_half_range
-    torque_cmd = self._torque_ctrl_mid + action[:, 3:] * self._torque_ctrl_half_range
     force_cmd = jp.clip(force_cmd, self._force_ctrl_min, self._force_ctrl_max)
+    yaw_cmd = self._yaw_ctrl_mid + action[:, 3] * self._yaw_ctrl_half_range
+    yaw_cmd = jp.clip(yaw_cmd, self._yaw_ctrl_min, self._yaw_ctrl_max)
+
+    uav_rot = self._sanitize(data.xmat[self._uav_body_ids_arr])
+    uav_ang_vel = self._sanitize(data.qvel[self._uav_ang_vel_idx])
+    desired_rot = self._compute_desired_attitude(force_cmd, yaw_cmd)
+    rot_err_mat = (
+        jp.matmul(jp.swapaxes(desired_rot, -1, -2), uav_rot)
+        - jp.matmul(jp.swapaxes(uav_rot, -1, -2), desired_rot)
+    )
+    rot_err = 0.5 * _vee_map(rot_err_mat)
+    torque_cmd = -self._attitude_kp * rot_err - self._attitude_kd * uav_ang_vel
     torque_cmd = jp.clip(torque_cmd, self._torque_ctrl_min, self._torque_ctrl_max)
+    collective_thrust_cmd = jp.linalg.norm(force_cmd, axis=1)
+    collective_thrust_cmd = jp.clip(
+        collective_thrust_cmd,
+        self._collective_thrust_ctrl_min,
+        self._collective_thrust_ctrl_max,
+    )
+
+    desired_wrench = jp.concatenate(
+        [collective_thrust_cmd[:, None], torque_cmd], axis=1
+    )
+    motor_thrust = desired_wrench @ self._allocation_inv.T
+    motor_thrust = jp.clip(
+        motor_thrust, self._motor_thrust_min, self._motor_thrust_max
+    )
+    motor_omega = jp.sqrt(
+        jp.maximum(motor_thrust, 0.0) / self._config.motor_thrust_coeff
+    )
+    motor_omega = jp.clip(motor_omega, self._motor_omega_min, self._motor_omega_max)
+    motor_thrust = self._config.motor_thrust_coeff * jp.square(motor_omega)
+    applied_wrench = motor_thrust @ self._allocation_matrix.T
+    collective_thrust_cmd = applied_wrench[:, 0]
+    torque_cmd = applied_wrench[:, 1:]
 
     ctrl_action = jp.zeros((self.mjx_model.nu,), dtype=jp.float32)
-    ctrl_action = ctrl_action.at[self._force_actuator_ids_flat].set(
-        force_cmd.reshape((-1,))
+    ctrl_action = ctrl_action.at[self._motor_actuator_ids_flat].set(
+        motor_thrust.reshape((-1,))
     )
-    ctrl_action = ctrl_action.at[self._torque_actuator_ids_flat].set(
-        torque_cmd.reshape((-1,))
+    return ctrl_action, collective_thrust_cmd, torque_cmd, motor_omega, motor_thrust
+
+  def _compute_desired_attitude(
+      self, force_cmd: jax.Array, yaw_cmd: jax.Array
+  ) -> jax.Array:
+    b3_des, _ = _safe_normalize(
+        force_cmd,
+        jp.array([0.0, 0.0, 1.0], dtype=force_cmd.dtype),
     )
-    return ctrl_action, force_cmd, torque_cmd
+    yaw_heading = jp.stack(
+        [jp.cos(yaw_cmd), jp.sin(yaw_cmd), jp.zeros_like(yaw_cmd)], axis=1
+    )
+    b2_des_raw = jp.cross(b3_des, yaw_heading)
+
+    fallback_heading = jp.where(
+        (jp.abs(b3_des[:, 0]) < 0.9)[:, None],
+        jp.array([1.0, 0.0, 0.0], dtype=force_cmd.dtype),
+        jp.array([0.0, 1.0, 0.0], dtype=force_cmd.dtype),
+    )
+    b2_des_fallback = jp.cross(b3_des, fallback_heading)
+    b2_des_raw_norm = jp.linalg.norm(b2_des_raw, axis=1, keepdims=True)
+    b2_des, _ = _safe_normalize(
+        jp.where(b2_des_raw_norm > 1e-6, b2_des_raw, b2_des_fallback),
+        jp.array([0.0, 1.0, 0.0], dtype=force_cmd.dtype),
+    )
+    b1_des, _ = _safe_normalize(
+        jp.cross(b2_des, b3_des),
+        jp.array([1.0, 0.0, 0.0], dtype=force_cmd.dtype),
+    )
+    return jp.stack([b1_des, b2_des, b3_des], axis=-1)
 
   def _get_reward_terms(
       self,
       task: dict[str, jax.Array],
-      force_cmd: jax.Array,
+      collective_thrust_cmd: jax.Array,
       torque_cmd: jax.Array,
+      motor_thrust: jax.Array,
       info: dict[str, Any],
   ) -> dict[str, jax.Array]:
-    force_util = jp.mean(
-        jp.square(force_cmd / (self._force_ctrl_scale + 1e-6)), axis=1
+    thrust_util = jp.mean(
+        jp.square(motor_thrust / (self._motor_thrust_scale + 1e-6)), axis=1
     )
     torque_util = jp.mean(
         jp.square(torque_cmd / (self._torque_ctrl_scale + 1e-6)), axis=1
     )
     has_prev_action = info["step_count"] > 0
 
-    delta_force = force_cmd - info["prev_force_cmd"]
+    delta_collective_thrust = (
+        collective_thrust_cmd - info["prev_collective_thrust_cmd"]
+    )
     delta_torque = torque_cmd - info["prev_torque_cmd"]
-    delta_force_util = jp.mean(
-        jp.square(delta_force / (self._force_ctrl_scale + 1e-6)), axis=1
+    delta_collective_thrust_util = jp.square(
+        delta_collective_thrust / (self._collective_thrust_ctrl_scale + 1e-6)
     )
     delta_torque_util = jp.mean(
         jp.square(delta_torque / (self._torque_ctrl_scale + 1e-6)), axis=1
     )
-    omega_util = jp.square(task["uav_omega_norm"] / (self._config.delta_omega + 1e-6))
-    attitude_util = jp.square(task["roll"] / (self._attitude_limit + 1e-6)) + jp.square(
-        task["pitch"] / (self._attitude_limit + 1e-6)
+    omega_excess = jp.clip(task["uav_omega_norm"] - 0.5 * self._config.delta_omega, 0.0)
+    omega_util = jp.square(omega_excess / (self._config.delta_omega + 1e-6))
+    roll_excess = jp.clip(
+        jp.abs(task["roll"]) - self._commanded_attitude_limit, 0.0
+    )
+    pitch_excess = jp.clip(
+        jp.abs(task["pitch"]) - self._commanded_attitude_limit, 0.0
+    )
+    attitude_util = jp.square(roll_excess / (self._attitude_soft_range + 1e-6)) + jp.square(
+        pitch_excess / (self._attitude_soft_range + 1e-6)
+    )
+    pos_gate = jp.exp(
+        -self._config.track_secondary_pos_gate_decay * task["pos_error"]
+    )
+    pos_progress = jp.clip(
+        info["prev_pos_error"] - task["pos_error"],
+        -self._config.progress_pos_clip,
+        self._config.progress_pos_clip,
+    )
+    r_track = (
+        self._config.w_track_pos
+        * jp.exp(-self._config.track_pos_decay * task["pos_error"])
+        + pos_gate
+        * (
+            self._config.w_track_vel
+            * jp.exp(-self._config.track_vel_decay * task["vel_error"])
+            + self._config.w_track_rope
+            * jp.exp(-self._config.track_rope_decay * task["max_rope_angle"])
+        )
     )
     return {
-        "r_pbrs": self._config.gamma_pbrs * task["potential"]
-        - info["prev_potential"],
+        "r_pbrs": task["potential"] - info["prev_potential"],
+        "r_progress_pos": self._config.w_progress_pos * pos_progress,
+        "r_track": r_track,
         "r_omega": self._config.w_omega * jp.mean(omega_util),
         "r_att": self._config.w_att * jp.mean(attitude_util),
-        "r_maxf": self._config.w_maxf * jp.max(force_util),
-        "r_eng": self._config.w_f * jp.mean(force_util)
+        "r_maxf": self._config.w_maxf * jp.max(thrust_util),
+        "r_eng": self._config.w_f * jp.mean(thrust_util)
         + self._config.w_tau * jp.mean(torque_util),
         "r_delta_u": jp.where(
             has_prev_action,
-            self._config.w_delta_f * jp.mean(delta_force_util)
+            self._config.w_delta_f * jp.mean(delta_collective_thrust_util)
             + self._config.w_delta_tau * jp.mean(delta_torque_util),
             0.0,
         ),

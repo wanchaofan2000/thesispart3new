@@ -65,16 +65,16 @@ def brax_ppo_config(
     if impl == "jax":
       rl_config.num_envs = 4096
   elif env_name.startswith("TriQuadPayload"):
-    rl_config.num_timesteps = 120_000_000
-    rl_config.reward_scaling = 3.0
-    rl_config.unroll_length = 20
-    rl_config.num_minibatches = 16
+    rl_config.num_timesteps = 200_000_000
+    rl_config.reward_scaling = 5.0
+    rl_config.unroll_length = 40
+    rl_config.num_minibatches = 32
     rl_config.num_updates_per_batch = 8
-    rl_config.batch_size = 1024
-    rl_config.learning_rate = 3e-4
-    rl_config.entropy_cost = 2e-3
-    rl_config.discounting = 0.995
-    rl_config.num_envs = 512 if impl == "warp" else 4096
+    rl_config.batch_size = 2048
+    rl_config.learning_rate = 2e-4
+    rl_config.entropy_cost = 1e-3
+    rl_config.discounting = 0.997
+    rl_config.num_envs = 512 if impl == "warp" else 2048
   elif env_name == "PendulumSwingUp":
     rl_config.action_repeat = 4
     rl_config.num_updates_per_batch = 4

@@ -44,7 +44,7 @@ class TestSuite(parameterized.TestCase):
     cfg_dict = cfg.to_dict()
     obs_history = cfg_dict["obs_history"]
 
-    self.assertEqual(env.action_size, 18)
+    self.assertEqual(env.action_size, 12)
     self.assertEqual(obs_history, 3)
     self.assertEqual(state.obs.shape[0] % obs_history, 0)
     self.assertNotIn("formation_rope_length", cfg_dict)

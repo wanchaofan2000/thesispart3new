@@ -10,7 +10,7 @@
     <geom contype="0" conaffinity="0"/>
     <general ctrllimited="true"/>
     <default class="rope">
-      <tendon width="0.003" stiffness="120" damping="2.0" springlength="0.82" rgba="0.8 0.8 0.8 1"/>
+      <tendon width="0.003" stiffness="30" damping="2.0" springlength="0.82" rgba="0.8 0.8 0.8 1"/>
     </default>
   </default>
 
@@ -38,6 +38,10 @@
       <geom name="uav_1_arm_x" type="capsule" fromto="-0.22 0 0 0.22 0 0" size="0.01" material="self"/>
       <geom name="uav_1_arm_y" type="capsule" fromto="0 -0.22 0 0 0.22 0" size="0.01" material="self"/>
       <site name="uav_1_center" pos="0 0 0" size="0.01"/>
+      <site name="uav_1_rotor_1" pos="0.22 0 0" size="0.012"/>
+      <site name="uav_1_rotor_2" pos="0 0.22 0" size="0.012"/>
+      <site name="uav_1_rotor_3" pos="-0.22 0 0" size="0.012"/>
+      <site name="uav_1_rotor_4" pos="0 -0.22 0" size="0.012"/>
     </body>
 
     <body name="uav_2" pos="-0.275 0.476 1.55">
@@ -47,6 +51,10 @@
       <geom name="uav_2_arm_x" type="capsule" fromto="-0.22 0 0 0.22 0 0" size="0.01" material="self"/>
       <geom name="uav_2_arm_y" type="capsule" fromto="0 -0.22 0 0 0.22 0" size="0.01" material="self"/>
       <site name="uav_2_center" pos="0 0 0" size="0.01"/>
+      <site name="uav_2_rotor_1" pos="0.22 0 0" size="0.012"/>
+      <site name="uav_2_rotor_2" pos="0 0.22 0" size="0.012"/>
+      <site name="uav_2_rotor_3" pos="-0.22 0 0" size="0.012"/>
+      <site name="uav_2_rotor_4" pos="0 -0.22 0" size="0.012"/>
     </body>
 
     <body name="uav_3" pos="-0.275 -0.476 1.55">
@@ -56,6 +64,10 @@
       <geom name="uav_3_arm_x" type="capsule" fromto="-0.22 0 0 0.22 0 0" size="0.01" material="self"/>
       <geom name="uav_3_arm_y" type="capsule" fromto="0 -0.22 0 0 0.22 0" size="0.01" material="self"/>
       <site name="uav_3_center" pos="0 0 0" size="0.01"/>
+      <site name="uav_3_rotor_1" pos="0.22 0 0" size="0.012"/>
+      <site name="uav_3_rotor_2" pos="0 0.22 0" size="0.012"/>
+      <site name="uav_3_rotor_3" pos="-0.22 0 0" size="0.012"/>
+      <site name="uav_3_rotor_4" pos="0 -0.22 0" size="0.012"/>
     </body>
   </worldbody>
 
@@ -75,26 +87,21 @@
   </tendon>
 
   <actuator>
-    <!-- Direct force / torque control on each UAV free joint. -->
-    <general name="uav_1_fx" joint="uav_1_root" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_1_fy" joint="uav_1_root" gear="0 1 0 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_1_fz" joint="uav_1_root" gear="0 0 1 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_1_tx" joint="uav_1_root" gear="0 0 0 1 0 0" ctrlrange="-2 2"/>
-    <general name="uav_1_ty" joint="uav_1_root" gear="0 0 0 0 1 0" ctrlrange="-2 2"/>
-    <general name="uav_1_tz" joint="uav_1_root" gear="0 0 0 0 0 1" ctrlrange="-2 2"/>
+    <!-- Four rotors per UAV. Each control is rotor thrust; yaw drag is modeled
+         by the site actuator's rotational axis. -->
+    <general name="uav_1_motor_1" site="uav_1_rotor_1" gear="0 0 1 0 0 0.08" ctrlrange="0 10"/>
+    <general name="uav_1_motor_2" site="uav_1_rotor_2" gear="0 0 1 0 0 -0.08" ctrlrange="0 10"/>
+    <general name="uav_1_motor_3" site="uav_1_rotor_3" gear="0 0 1 0 0 0.08" ctrlrange="0 10"/>
+    <general name="uav_1_motor_4" site="uav_1_rotor_4" gear="0 0 1 0 0 -0.08" ctrlrange="0 10"/>
 
-    <general name="uav_2_fx" joint="uav_2_root" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_2_fy" joint="uav_2_root" gear="0 1 0 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_2_fz" joint="uav_2_root" gear="0 0 1 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_2_tx" joint="uav_2_root" gear="0 0 0 1 0 0" ctrlrange="-2 2"/>
-    <general name="uav_2_ty" joint="uav_2_root" gear="0 0 0 0 1 0" ctrlrange="-2 2"/>
-    <general name="uav_2_tz" joint="uav_2_root" gear="0 0 0 0 0 1" ctrlrange="-2 2"/>
+    <general name="uav_2_motor_1" site="uav_2_rotor_1" gear="0 0 1 0 0 0.08" ctrlrange="0 10"/>
+    <general name="uav_2_motor_2" site="uav_2_rotor_2" gear="0 0 1 0 0 -0.08" ctrlrange="0 10"/>
+    <general name="uav_2_motor_3" site="uav_2_rotor_3" gear="0 0 1 0 0 0.08" ctrlrange="0 10"/>
+    <general name="uav_2_motor_4" site="uav_2_rotor_4" gear="0 0 1 0 0 -0.08" ctrlrange="0 10"/>
 
-    <general name="uav_3_fx" joint="uav_3_root" gear="1 0 0 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_3_fy" joint="uav_3_root" gear="0 1 0 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_3_fz" joint="uav_3_root" gear="0 0 1 0 0 0" ctrlrange="-20 20"/>
-    <general name="uav_3_tx" joint="uav_3_root" gear="0 0 0 1 0 0" ctrlrange="-2 2"/>
-    <general name="uav_3_ty" joint="uav_3_root" gear="0 0 0 0 1 0" ctrlrange="-2 2"/>
-    <general name="uav_3_tz" joint="uav_3_root" gear="0 0 0 0 0 1" ctrlrange="-2 2"/>
+    <general name="uav_3_motor_1" site="uav_3_rotor_1" gear="0 0 1 0 0 0.08" ctrlrange="0 10"/>
+    <general name="uav_3_motor_2" site="uav_3_rotor_2" gear="0 0 1 0 0 -0.08" ctrlrange="0 10"/>
+    <general name="uav_3_motor_3" site="uav_3_rotor_3" gear="0 0 1 0 0 0.08" ctrlrange="0 10"/>
+    <general name="uav_3_motor_4" site="uav_3_rotor_4" gear="0 0 1 0 0 -0.08" ctrlrange="0 10"/>
   </actuator>
 </mujoco>
