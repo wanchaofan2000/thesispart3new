@@ -709,6 +709,8 @@ class Hover(mjx_env.MjxEnv):
     timeout = (step_count >= self._config.episode_length) & (~success) & (
         ~failure["failure"]
     )
+    episode_terminal = success | failure["failure"] | timeout
+    episode_time = step_count.astype(jp.float32) * self.dt
 
     success_reward = jp.where(success, self._config.success_reward, 0.0)
     failure_reward = jp.where(
@@ -749,6 +751,20 @@ class Hover(mjx_env.MjxEnv):
         "task/max_uav_omega": task["max_uav_omega"],
         "task/max_motor_omega": jp.max(motor_omega),
         "task/max_rope_angle_deg": task["max_rope_angle"] * 180.0 / jp.pi,
+        "task/min_uav_distance": task["min_uav_distance"],
+        "error/terminal_pos_error": jp.where(
+            episode_terminal, task["pos_error"], 0.0
+        ),
+        "error/success_arrival_time": jp.where(success, episode_time, 0.0),
+        "error/success_arrival_steps": jp.where(
+            success, step_count.astype(jp.float32), 0.0
+        ),
+        "error/success_terminal_pos_error": jp.where(
+            success, task["pos_error"], 0.0
+        ),
+        "termination/success": success.astype(jp.float32),
+        "termination/failure": failure["failure"].astype(jp.float32),
+        "termination/timeout": timeout.astype(jp.float32),
         "phase/refine_active": refine_active.astype(jp.float32),
         "phase/refine_steps_left": refine_steps_left.astype(jp.float32),
         "done/success": success.astype(jp.float32),
@@ -803,6 +819,14 @@ class Hover(mjx_env.MjxEnv):
         "task/max_uav_omega": task["max_uav_omega"],
         "task/max_motor_omega": zero,
         "task/max_rope_angle_deg": task["max_rope_angle"] * 180.0 / jp.pi,
+        "task/min_uav_distance": task["min_uav_distance"],
+        "error/terminal_pos_error": zero,
+        "error/success_arrival_time": zero,
+        "error/success_arrival_steps": zero,
+        "error/success_terminal_pos_error": zero,
+        "termination/success": zero,
+        "termination/failure": zero,
+        "termination/timeout": zero,
         "phase/refine_active": zero,
         "phase/refine_steps_left": zero,
         "done/success": zero,
@@ -851,6 +875,13 @@ class Hover(mjx_env.MjxEnv):
     vel_error = jp.linalg.norm(payload_vel)
     uav_omega_norm = jp.linalg.norm(uav_ang_vel, axis=1)
     max_uav_omega = jp.max(uav_omega_norm)
+    if self._num_uavs > 1:
+      pairwise_dists = jp.linalg.norm(
+          uav_pos[self._uav_pair_i] - uav_pos[self._uav_pair_j], axis=1
+      )
+      min_uav_distance = jp.min(pairwise_dists)
+    else:
+      min_uav_distance = jp.array(jp.inf, dtype=payload_pos.dtype)
 
     rope_vec = uav_pos - payload_pos[None, :]
     rope_len = jp.linalg.norm(rope_vec, axis=1)
@@ -876,6 +907,7 @@ class Hover(mjx_env.MjxEnv):
         "vel_error": vel_error,
         "uav_omega_norm": uav_omega_norm,
         "max_uav_omega": max_uav_omega,
+        "min_uav_distance": min_uav_distance,
         "max_rope_angle": max_rope_angle,
         "potential": potential,
     }
