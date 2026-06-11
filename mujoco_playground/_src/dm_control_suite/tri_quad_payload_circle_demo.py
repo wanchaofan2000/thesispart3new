@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import Sequence
 
@@ -40,13 +41,25 @@ _THESIS_ENGLISH_FONT_CANDIDATES = (
     "DejaVu Serif",
 )
 _THESIS_CHINESE_FONT_CANDIDATES = (
+    "SimSun",
+    "NSimSun",
+    "宋体",
     "Songti SC",
     "STSong",
-    "SimSun",
     "Noto Serif CJK SC",
     "AR PL UMing CN",
 )
-_THESIS_TITLE_FONTSIZE = 14
+_THESIS_TITLE_FONTSIZE = 28 * 2 / 3
+_THESIS_LEGEND_FONTSIZE = 13.5
+_THESIS_LATIN_DIGIT_RE = re.compile(r"[A-Za-z0-9]+")
+
+
+def _format_mixed_font_text(text: str) -> str:
+  if "$" in text:
+    return text
+  return _THESIS_LATIN_DIGIT_RE.sub(
+      lambda match: rf"$\mathrm{{{match.group(0)}}}$", text
+  )
 
 
 def _configure_thesis_plot_style() -> None:
@@ -76,6 +89,15 @@ def _configure_thesis_plot_style() -> None:
           "savefig.dpi": _THESIS_FIGURE_DPI,
           "font.family": [english_font],
           "font.serif": [english_font, chinese_font, "DejaVu Serif"],
+          "mathtext.fontset": "custom",
+          "mathtext.rm": english_font,
+          "mathtext.it": english_font,
+          "mathtext.bf": english_font,
+          "mathtext.bfit": english_font,
+          "mathtext.cal": english_font,
+          "mathtext.sf": english_font,
+          "mathtext.tt": english_font,
+          "mathtext.default": "rm",
           "axes.unicode_minus": False,
       }
   )
@@ -85,9 +107,19 @@ def _configure_thesis_plot_style() -> None:
 def _apply_axis_font(ax, chinese_font: str, english_font: str) -> None:
   from matplotlib.font_manager import FontProperties
 
-  def _set_text_font(text, family: str) -> None:
+  def _set_title_font(text) -> None:
     if text is None:
       return
+    text.set_text(_format_mixed_font_text(text.get_text()))
+    text.set_fontproperties(
+        FontProperties(family=chinese_font, size=_THESIS_TITLE_FONTSIZE)
+    )
+
+  def _set_text_font(text, family: str, mixed_text: bool = False) -> None:
+    if text is None:
+      return
+    if mixed_text:
+      text.set_text(_format_mixed_font_text(text.get_text()))
     text.set_fontproperties(
         FontProperties(
             family=family,
@@ -97,17 +129,19 @@ def _apply_axis_font(ax, chinese_font: str, english_font: str) -> None:
         )
     )
 
-  text_artists = [ax.title, ax.xaxis.label, ax.yaxis.label]
+  _set_title_font(ax.title)
+
+  text_artists = [ax.xaxis.label, ax.yaxis.label]
   if hasattr(ax, "zaxis"):
     text_artists.append(ax.zaxis.label)
   for artist in text_artists:
-    _set_text_font(artist, chinese_font)
+    _set_text_font(artist, chinese_font, mixed_text=True)
 
   legend = ax.get_legend()
   if legend is not None:
     for text in legend.get_texts():
-      _set_text_font(text, chinese_font)
-    _set_text_font(legend.get_title(), chinese_font)
+      _set_text_font(text, chinese_font, mixed_text=True)
+    _set_text_font(legend.get_title(), chinese_font, mixed_text=True)
 
   tick_labels = list(ax.get_xticklabels()) + list(ax.get_yticklabels())
   if hasattr(ax, "get_zticklabels"):
@@ -481,6 +515,7 @@ def _plot_time_response(stats: dict[str, np.ndarray], output_path: Path) -> None
 
   suptitle = fig.suptitle("三机协同吊载圆轨迹跟踪响应", fontsize=_THESIS_TITLE_FONTSIZE)
   from matplotlib.font_manager import FontProperties
+  suptitle.set_text(_format_mixed_font_text(suptitle.get_text()))
   suptitle.set_fontproperties(
       FontProperties(family=chinese_font, size=_THESIS_TITLE_FONTSIZE)
   )
@@ -550,9 +585,9 @@ def _plot_gradient_trajectory(
   ax.set_zlabel("z轴（米）")
   ax.set_title("三机协同吊载圆轨迹跟踪", fontsize=_THESIS_TITLE_FONTSIZE, pad=16.0)
   ax.view_init(elev=24.0, azim=-54.0)
-  ax.legend(loc="upper left", fontsize=9)
+  ax.legend(loc="upper left", fontsize=_THESIS_LEGEND_FONTSIZE)
   _apply_axis_font(ax, chinese_font, english_font)
-  fig.tight_layout()
+  fig.subplots_adjust(left=0.02, right=0.98, bottom=0.04, top=0.92)
   fig.savefig(output_path.as_posix(), dpi=_THESIS_FIGURE_DPI, bbox_inches="tight")
   plt.close(fig)
 

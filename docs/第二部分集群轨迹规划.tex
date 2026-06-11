@@ -1,305 +1,159 @@
-\chapter{定位误差下的编队避碰轨迹规划}
+\chapter{受限空间下的多无人机协同运动规划}
 
-在物流场景中，存在包裹沉重、数量多等情况，因此多无人机以组为单位进行调度是低空物流中的典型情况，而在以组为单位的情况下，编队飞行是在实际飞行中的基本需求。在执行任务的过程中，需要为无人机编队进行实时轨迹规划，保证在不发生机间碰撞和与障碍物碰撞的情况下，让无人机编队到达目的地，需要使用兼顾实时性和规划效果的轨迹规划算法。同时，无人机在实际飞行过程中，由于 GPS 定位不准等原因，一般存在位置误差，也给无人机编队实时轨迹规划提出了新的挑战。传统碰撞检测通常默认机器人和障碍物的位置、形状是确定的，这在静态、理想环境下可以成立，但在动态不确定环境中考虑并不充分，尤其是无人机编队飞行中，需要同时考虑多无人机和障碍物的位置不确定性。如果简单将无人机视作为球体，几何重叠视作碰撞，就会导致规划的结果依赖于人为假设的无人机几何尺寸，过于保守或者激进，不满足实际需求。综上，针对存在定位误差下的编队避碰轨迹规划任务，需要对碰撞检测进行概率建模，把“是否碰撞”从确定性几何判定转化为机会约束，显式同时考虑机器人与障碍物的位置不确定性，在此基础上，设计编队轨迹规划算法，在保持编队结构的基础上将无人机编队导引至目的地。
+低空物流任务中的大载荷运输、密集配送与受限空域穿行，通常要求多架无人机以编队形式协同飞行。编队穿越楼宇间通道、仓储区作业带或临时障碍围成的窄缝时，协同运动规划既要保证整体向目标区域推进，又要维持成员之间的相对构型，并满足机间与障碍之间的安全净空。由定位、感知和状态估计引起的位置不确定性会进一步压缩基于名义位置给出的安全间隔，使受限空间中的通行风险增大。为处理位置不确定性带来的通行风险，编队内部碰撞建模和局部规划显式引入位置不确定性，并提出基于运动原语的多无人机协同运动规划方法。
 
-本章提出了一种基于运动原语（motion primitives）方法的编队轨迹规划方法，在考虑定位误差的情况下，将编队缩放纳入运动原语设计，解决了无人机编队的避碰实时轨迹规划问题，同时满足了机间避撞和避障要求。首先，本章将描述编队避碰规划的任务场景，对问题进行数学化表述，明确环境与任务要求。然后，同时考虑机器人与障碍物的位置不确定性，给出一种可高效计算的“小物体近似”，从而将位置误差转化为可用于轨迹规划的概率碰撞约束。进而，详细描述提出的改进运动原语方法，考虑概率碰撞约束进行原语选择，以保证规划的无人机编队轨迹不会与障碍物或彼此之间发生碰撞。最后，在物理引擎中进行仿真，结合底层的控制算法，对比验证本研究所提算法的优越性。
+该方法从受限空间通行中的编队尺度变化出发，建立环境、编队和位置误差模型，并在独立高斯位置误差假设下将编队内部碰撞风险表示为缩放因子的函数。该风险模型进一步嵌入包含路径模板与缩放动作的运动原语（Motion Primitive, MP）库，使规划器能够在每个重规划周期内同时权衡目标推进、机间安全和障碍净空，并生成连续参考轨迹供底层控制器跟踪。PyBullet 四机窄缝穿越仿真用于对比所提方法、分布式 MP 和刚性编队 MP 在受限空间通行中的表现。该方法的整体框架如图~\ref{framework2} 所示。
 
-\section{问题场景描述与数学表达}
+\section{问题描述}
 
-低空物流任务中，受单架无人机载荷能力、续航水平以及复杂环境适应能力的限制，以多无人机协同编队作为基本运输单元是一类具有代表性的应用模式。在该类任务中，多架无人机并非彼此独立飞行，而是需要按照预设的空间构型协同运动，在满足整体运输效率的同时维持队形稳定性。因此，面向编队的轨迹规划问题，不仅要求规划结果能够将无人机群体导引至目标区域，还要求在飞行过程中兼顾编队保持、障碍规避以及机间避碰等多重约束。
+研究对象为多无人机编队沿既定航线穿越受限空间的局部运动规划问题。低空物流任务中，受单机载荷能力、续航水平和复杂环境适应能力限制，多无人机协同编队常作为基本运输单元；编队飞行时，各成员需要按照预设构型协同运动，规划结果既关系到整体运输效率，也关系到队形稳定、障碍规避和机间避碰等约束的同时满足。然而，编队中心具备通行条件并不等同于全部成员均具有足够通过裕度。受定位和状态估计精度限制，实际位置相对名义位置可能存在随机偏差，从而进一步压缩机间间距与障碍净空。该类偏差记为位置误差，并用其概率分布描述位置不确定性，进而建立环境、编队和误差模型。
 
-与理想环境下的确定性轨迹规划不同，实际飞行过程中无人机的位置估计通常受到卫星定位误差、传感器噪声、外界扰动以及状态估计算法精度等因素的影响，从而导致其在全局坐标系中的位置状态存在不确定性。当定位误差不可忽略时，基于名义位置所构造的几何安全间距可能被实际偏差侵蚀，使得原本在确定性条件下满足避碰要求的轨迹在真实执行过程中产生碰撞风险。对于多无人机编队飞行而言，这一问题更加突出：一方面，多机之间的相对位置偏差会直接影响机间最小间距；另一方面，无人机对环境障碍物的相对空间关系也会因定位误差而发生偏移，从而削弱基于确定性几何判定的安全性保证。由此，定位误差条件下的编队避撞轨迹规划，本质上是一个同时包含编队结构约束与空间不确定性约束的轨迹生成问题。
+\begin{figure}[!h]
+  \centering
+  \includegraphics[width=1\textwidth]{pic/算法框图2.png}
+  \caption{基于运动原语的多无人机协同运动规划方法框架图}
+  \label{framework2}
+\end{figure}
 
-本章所研究的任务可概括为：在已知任务环境、障碍物分布、编队初始状态以及目标位置的条件下，为无人机编队规划一条能够到达目标区域的可行轨迹，使得编队在整个飞行过程中尽可能保持预设构型，并同时满足障碍物避碰和机间避碰要求。在此基础上，为与后续碰撞概率建模和轨迹规划方法保持一致，需要首先对环境对象、编队状态以及位置不确定性作出统一的数学描述。
+设三维任务空间为 $W \subset \mathbb{R}^{3}$，其中包含若干静态障碍物；环境中的障碍物集合记为 $O = \{O_{1}, O_{2}, \ldots, O_{M}\}$，第 $j$ 个障碍物在局部坐标系下的几何占据区域记为 $B_{j} \subset \mathbb{R}^{3}$。考虑由 $N$ 架无人机构成的编队，无人机集合记为 $U = \{1,2,\ldots,N\}$，第 $i$ 架无人机在机体系下的几何占据区域记为 $Q_{i} \subset \mathbb{R}^{3}$。几何对象仅考虑在全局坐标系中的平移误差，局部占据形状保持不变。设第 $i$ 架无人机在时刻 $t$ 的名义位置和实际位置分别为 $\hat{p}_{i}(t), p_{i}(t) \in \mathbb{R}^{3}$，障碍物的名义参考位置和实际位置分别为 $\hat{c}_{j}, c_{j} \in \mathbb{R}^{3}$，则位置偏差关系为
+\begin{equation}
+p_{i}(t)=\hat{p}_{i}(t)+e_{i}(t), \qquad c_{j}=\hat{c}_{j}+\delta_{j},
+\label{eq:position_error_relation}
+\end{equation}
+式(\ref{eq:position_error_relation})中，$e_{i}(t)$ 为无人机位置误差随机向量，$\delta_{j}$ 为障碍物位置偏差随机向量。规划层采用各向同性高斯模型描述位置误差分布，即
+\begin{equation}
+e_{i}(t)\sim \mathcal{N}\bigl(0,\sigma_{i}^{2}I_{3}\bigr), \qquad
+\delta_{j}\sim \mathcal{N}\bigl(0,\sigma_{o,j}^{2}I_{3}\bigr),
+\label{eq:position_error_distribution}
+\end{equation}
+式(\ref{eq:position_error_distribution})中，$\sigma_{i}^{2}$ 为无人机位置误差方差，$\sigma_{o,j}^{2}$ 为第 $j$ 个障碍物位置误差方差，$I_{3}$ 为三维单位矩阵。该误差模型刻画了位置不确定性的概率特性，并作为概率安全约束与原语代价构造的基础。
 
-设三维任务空间记为
-\begin{equation}
-W \subset \mathbb{R}^{3},
-\end{equation}
-其中包含若干静态障碍物。记环境中的障碍物集合为
-\begin{equation}
-O = \{O_{1}, O_{2}, \ldots, O_{M}\}.
-\end{equation}
-对于第 $j$ 个障碍物 $O_{j}$，其局部坐标系下的几何占据区域记为
-\begin{equation}
-B_{j} \subset \mathbb{R}^{3}.
-\end{equation}
-本章假定各障碍物的几何形状与尺寸均为已知常量，即障碍物的形状模型本身是确定的，不考虑障碍物几何外形的随机变化。
-
-考虑由 $N$ 架无人机构成的编队，记无人机集合为
-\begin{equation}
-U = \{1,2,\ldots,N\}.
-\end{equation}
-第 $i$ 架无人机在其机体坐标系下的几何占据区域记为
-\begin{equation}
-Q_{i} \subset \mathbb{R}^{3}.
-\end{equation}
-类似地，假定无人机的几何形状与尺寸均已知且保持不变，因而不确定性不作用于无人机自身的几何外形，而仅体现为其在全局坐标系中的位置状态偏差。该假设的目的在于将不确定性来源集中于状态估计误差，从而使碰撞风险建模能够聚焦于空间位置扰动对安全约束的影响，避免将形状不确定性、结构变形等额外因素引入当前问题，从而保持模型的针对性与计算可行性。
-
-设第 $i$ 架无人机在时刻 $t$ 的名义位置为
-\begin{equation}
-\hat{p}_{i}(t) \in \mathbb{R}^{3},
-\end{equation}
-其实际位置为
-\begin{equation}
-p_{i}(t) \in \mathbb{R}^{3}.
-\end{equation}
-二者之间满足
-\begin{equation}
-p_{i}(t) = \hat{p}_{i}(t) + e_{i}(t),
-\end{equation}
-其中 $e_{i}(t)$ 表示第 $i$ 架无人机的位置误差向量。对于障碍物 $O_{j}$，设其名义参考位置为
-\begin{equation}
-\hat{c}_{j} \in \mathbb{R}^{3},
-\end{equation}
-实际位置为
-\begin{equation}
-c_{j} \in \mathbb{R}^{3},
-\end{equation}
-则有
-\begin{equation}
-c_{j} = \hat{c}_{j} + \delta_{j},
-\end{equation}
-其中 $\delta_{j}$ 为障碍物在全局坐标系中的位置偏差。上述定义表明，本章对不确定性的处理方式是：几何对象的局部占据形状保持确定，而其在全局空间中的平移位置存在随机扰动。后续碰撞分析与安全约束构造均基于这一假设展开。
-
-为了进一步刻画位置不确定性的统计特性，本章采用各向同性高斯分布对位置误差进行建模。具体而言，假定第 $i$ 架无人机的位置误差满足
-\begin{equation}
-e_{i}(t) \sim \mathcal{N}\bigl(0, \sigma_{i}^{2} I_{3}\bigr),
-\end{equation}
-其中 $\sigma_{i}^{2}$ 表示第 $i$ 架无人机位置误差的方差，$I_{3}$ 为三维单位矩阵。该假设意味着在三个正交坐标方向上，位置误差具有相同的统计尺度，且各方向之间相互独立。对于障碍物位置偏差，采用相同形式的简化处理，即
-\begin{equation}
-\delta_{j} \sim \mathcal{N}\bigl(0, \sigma_{o,j}^{2} I_{3}\bigr),
-\end{equation}
-其中 $\sigma_{o,j}^{2}$ 为第 $j$ 个障碍物位置不确定性的方差参数。
-
-采用各向同性高斯分布作为误差模型具有两方面作用。首先，该假设能够较为直接地表征由测量噪声、估计残差等引起的小幅随机扰动，并且具有明确的概率解释，便于将后续碰撞判定从确定性几何关系推广为概率安全约束。其次，各向同性假设避免了引入方向相关协方差矩阵所带来的额外建模复杂度，使得碰撞概率近似与安全裕度计算能够保持较好的解析性和计算效率。需要指出的是，该假设本质上是一种面向轨迹规划层的简化建模，其目的并非对真实误差来源作最精细刻画，而是在保留随机性的同时控制模型复杂度，为后续实时规划算法提供可计算的风险描述。
-
-在编队任务目标的描述上，设编队的全局目标点为
-\begin{equation}
-p_{g} \in \mathbb{R}^{3}.
-\end{equation}
-为便于统一描述整个编队的运动状态，引入编队参考中心
-\begin{equation}
-p_{c}(t) \in \mathbb{R}^{3},
-\end{equation}
-并设第 $i$ 架无人机在标准编队构型下相对于编队中心的期望相对位置为
-\begin{equation}
-r_{i}^{0} \in \mathbb{R}^{3}.
-\end{equation}
-考虑到本章后续方法中包含编队尺度调整机制，引入编队尺度因子
-\begin{equation}
-k(t) > 0,
-\end{equation}
-则在时刻 $t$ 的理想编队构型中，第 $i$ 架无人机的参考位置可写为
+基于环境与误差模型，局部规划需要使编队由初始状态沿既定航线到达目标区域。记目标点为 $p_{g} \in \mathbb{R}^{3}$，并以其邻域 $G \subset \mathbb{R}^{3}$ 表示允许到达区域。为描述编队整体运动，引入编队中心 $p_{c}(t) \in \mathbb{R}^{3}$，并设标准构型下第 $i$ 架无人机相对于编队中心的期望相对位置为 $r_{i}^{0} \in \mathbb{R}^{3}$。记编队缩放因子为 $k(t) > 0$，则时刻 $t$ 的理想构型满足
 \begin{equation}
 p_{i}^{\mathrm{ref}}(t) = p_{c}(t) + k(t) r_{i}^{0}.
+\label{eq:formation_reference_position}
 \end{equation}
-其中，当 $k(t)=1$ 时，编队保持标准构型；当 $0<k(t)<1$ 时，编队发生收缩；当 $k(t)>1$ 时，编队相对于标准构型放大。引入该变量的目的在于使编队在通过狭窄区域或障碍密集区域时能够通过整体尺度调整提高轨迹可行性，同时在安全区域内恢复更符合任务需求的正常队形。
+式(\ref{eq:formation_reference_position})中，$k(t)=1$ 时编队保持标准构型，$0<k(t)<1$ 时编队收缩，$k(t)>1$ 时编队扩张。变量 $k(t)$ 直接表征编队整体占据尺度的变化。在给定障碍物集合、编队初始状态、目标点和误差统计模型后，需要求解一组名义轨迹 $\bigl\{\hat{p}_{i}(t)\bigr\}_{i=1}^{N}$，其中 $t \in [0,T]$，以及相应的编队中心轨迹 $p_{c}(t)$ 与缩放因子 $k(t)$，使编队在满足运动约束的前提下完成目标到达并保持期望构型。若以编队中心代表整体位置，则到达条件与编队保持约束可概括为 $p_{c}(T)\in G$ 且 $p_{i}(t)-p_{c}(t)\approx k(t) r_{i}^{0}$。
 
-基于上述符号定义，本章所考虑的编队轨迹规划问题可以形式化为：在给定环境障碍物集合、编队初始状态、目标位置以及位置误差统计模型的条件下，求解一组名义轨迹
-\begin{equation}
-\bigl\{\hat{p}_{i}(t)\bigr\}_{i=1}^{N}, \quad t \in [0,T],
-\end{equation}
-以及相应的编队中心轨迹 $p_{c}(t)$ 与尺度因子 $k(t)$，使得该组轨迹在满足运动学或动力学可行性的前提下，将编队导引至目标区域，并在存在位置不确定性的条件下尽可能满足安全与构型约束。
-
-在目标到达方面，要求编队整体能够在规划时域末端到达目标区域。若以编队中心作为整体运动的代表，则可写为
-\begin{equation}
-p_{c}(T) \in G,
-\end{equation}
-其中 $G \subset \mathbb{R}^{3}$ 表示以目标点 $p_{g}$ 为中心定义的目标容许区域。若后续算法以领导者位置作为规划主变量，则该条件亦可等价地表示为领导者到达目标区域，其他跟随者通过相对构型约束同步完成整体到达。
-
-在编队保持方面，各无人机在飞行过程中不应完全脱离预设队形，而应围绕编队中心保持相对稳定的空间分布。以理想构型为参照，可将该要求表示为
-\begin{equation}
-p_{i}(t) - p_{c}(t) \approx k(t) r_{i}^{0}, \quad i = 1,\ldots,N.
-\end{equation}
-上述关系不要求实际位置严格等于参考构型，而是要求偏差保持在可接受范围内，从而体现编队轨迹规划区别于多机独立路径规划的本质特征，即编队内部存在结构约束与协同关系。
-
-在机间避碰方面，对于任意两架不同无人机 $i,j\in U$ 且 $i\neq j$，其在全局坐标系中的实际占据区域分别为
-\begin{equation}
-Q_{i} + p_{i}(t), \qquad Q_{j} + p_{j}(t).
-\end{equation}
-在理想的确定性条件下，机间无碰撞要求可表示为
+目标到达和构型保持之外，轨迹还需在编队内部和外部障碍物之间保持无碰撞关系。对任意两架不同无人机 $i,j\in U$ 且 $i\neq j$，其在全局坐标系中的实际占据区域分别为 $Q_{i} + p_{i}(t)$ 和 $Q_{j} + p_{j}(t)$，确定性条件下的机间无碰撞要求为
 \begin{equation}
 \bigl(Q_{i} + p_{i}(t)\bigr) \cap \bigl(Q_{j} + p_{j}(t)\bigr) = \varnothing, \quad \forall t\in[0,T].
+\label{eq:inter_agent_collision_constraint}
 \end{equation}
-然而，当 $p_{i}(t)$ 与 $p_{j}(t)$ 均为随机变量时，上式不能再直接作为规划判据使用，而需要在后续建模中被转化为关于碰撞概率的约束表达。
-
-在障碍物避碰方面，对于任意无人机 $i\in U$ 与任意障碍物 $O_{j}\in O$，其在全局空间中的实际占据区域分别为
-\begin{equation}
-Q_{i} + p_{i}(t), \qquad B_{j} + c_{j}.
-\end{equation}
-对应的确定性无碰撞条件可写为
+式(\ref{eq:inter_agent_collision_constraint})给出了确定性机间无碰撞约束；当实际位置受误差影响时，该约束需要改写为概率约束。对任意无人机 $i\in U$ 与任意障碍物 $O_{j}\in O$，其实际占据区域分别为 $Q_{i} + p_{i}(t)$ 和 $B_{j} + c_{j}$，对应的确定性无碰撞条件为
 \begin{equation}
 \bigl(Q_{i} + p_{i}(t)\bigr) \cap \bigl(B_{j} + c_{j}\bigr) = \varnothing, \quad \forall t\in[0,T].
+\label{eq:obstacle_collision_constraint}
 \end{equation}
-同样地，由于无人机与障碍物的位置均存在不确定性，上述约束在本章后续处理中将被进一步转化为显式考虑位置误差统计特性的概率碰撞约束。
+式(\ref{eq:obstacle_collision_constraint})给出了确定性障碍物无碰撞约束。除安全约束外，轨迹还需满足飞行动力学或运动学限制。记第 $i$ 架无人机的状态为 $x_{i}(t)$，控制输入为 $u_{i}(t)$，则其运动过程满足 $\dot{x}_{i}(t)=f_{i}\bigl(x_{i}(t),u_{i}(t)\bigr)$，并受到速度、加速度和控制量上界等约束。
 
-除安全性约束外，规划轨迹还需要满足无人机飞行的可执行性要求。记第 $i$ 架无人机的状态为 $x_{i}(t)$，控制输入为 $u_{i}(t)$，则其运动过程满足相应的运动学或动力学关系
-\begin{equation}
-\dot{x}_{i}(t) = f_{i}\bigl(x_{i}(t), u_{i}(t)\bigr),
-\end{equation}
-并受到速度、加速度或控制量上界等约束。该类约束保证规划所得名义轨迹不仅在几何意义上可行，而且能够被底层控制器稳定跟踪，从而具有实际执行意义。
+在受限空间局部规划问题中，环境障碍物、编队初始状态、目标位置和位置误差统计模型共同决定了可行轨迹的搜索范围。规划器需要在目标推进过程中保持编队构型，并通过机间和障碍物安全约束控制受限空间内的碰撞风险；选出的局部运动还应满足无人机运动学或动力学限制，能够进一步转化为底层控制器可跟踪的参考轨迹。第4.2节的碰撞风险模型、第4.3节的运动原语选择和轨迹生成过程均服务于安全通行与目标到达要求。
 
-综合上述定义，本章研究的问题可表述为：在三维障碍环境中，针对具有既定初始构型的无人机编队，在仅考虑全局位置状态不确定性、并采用各向同性高斯分布描述误差统计特性的前提下，构造一组满足目标到达、编队保持、机间避碰、障碍物避碰以及动力学可行性要求的实时规划轨迹。该问题的关键在于如何将位置不确定性引入碰撞判定过程，使安全约束从确定性几何分离条件推广为可计算的概率约束，并在此基础上进一步设计适用于编队运动的轨迹规划方法。基于这一形式化问题定义，下一节将对定位误差条件下的碰撞关系进行数学建模，并建立可用于后续轨迹规划的概率安全约束表达。
+\section{编队碰撞风险建模}
 
-\section{定位误差下的编队避撞建模}
+在存在定位误差、感知误差和运动扰动的飞行场景中，基于名义位置的确定性安全距离难以直接反映真实碰撞风险。Zhu和Alonso-Mora针对微型无人机动态避碰问题，将机器人与障碍物的位置误差纳入机会约束模型，并在高斯分布假设下处理碰撞概率约束\upcite{zhu2019chanceMAV}；Wu等进一步面向存在位置误差的无人机路径规划问题，将无人机与障碍物位置误差表示为高斯随机变量，并通过相对位置误差转换将概率约束转化为确定性风险边界\upcite{wu2020safeUAVLocation}；Zhu等提出的缓冲不确定感知Voronoi单元方法则利用位置均值、协方差和碰撞概率阈值构造多机器人局部安全区域，为多机系统中的概率避碰建模提供了参考\upcite{zhu2022buavc}。结合窄缝穿越任务的特点，飞行高度通常保持在给定飞行层附近，主要风险集中于水平平面内的横向占据和机间间距变化，因此局部规划层采用平面正 $N$ 边形编队近似，建立缩放动作与机间碰撞风险之间的对应关系，并将名义几何判定改写为概率风险约束，进一步整理为适用于在线原语评价的代价表达。
 
-在实际低空物流场景中，编队飞行并非建立在完全精确的位姿信息基础之上。受卫星定位误差、惯性器件漂移、通信时延以及环境感知噪声等因素的共同影响，各无人机的实际位置相对于其期望位置通常会产生随机偏差。因此，若仍采用确定性的最小间距约束描述编队内部的避碰条件，则难以准确反映定位误差传播作用下的真实碰撞风险。基于此，本节在概率约束框架下建立定位误差条件下的编队避撞模型，将“是否发生碰撞”由确定性几何判定转化为“碰撞概率受限”的风险约束，从而为后续编队形变与轨迹规划提供统一的建模基础。
-
-参考概率碰撞检测的基本思想，碰撞事件的本质可视为两个刚体占据区域发生交叠。对于一般情形，若将两个物体的位置状态视为随机变量，则碰撞概率可表示为碰撞指示函数关于联合概率密度函数的积分。对编队中任意两架无人机 $i$ 与 $j$，记其位置随机变量分别为 $x_{i}$ 和 $x_{j}$，相应的碰撞事件记为 $C_{ij}$，则两机碰撞概率可表示为
+对编队中任意两架无人机 $i$ 与 $j$，记其位置随机变量分别为 $x_{i}$ 和 $x_{j}$，碰撞事件记为 $C_{ij}$，则两机碰撞概率可表示为
 \begin{equation}
 P_{ij}^{\mathrm{col}} = \iint I_{C_{ij}}(x_{i}, x_{j}) \, p_{ij}(x_{i}, x_{j}) \, \mathrm{d}x_{i} \, \mathrm{d}x_{j},
 \label{eq:3_1}
 \end{equation}
-其中，$I_{C_{ij}}(x_{i}, x_{j})$ 为碰撞事件的示性函数，$p_{ij}(x_{i}, x_{j})$ 为两机位置的联合概率密度函数。在各无人机定位误差相互独立的假设下，上式中的联合概率密度函数可进一步写为
-\begin{equation}
-p_{ij}(x_{i}, x_{j}) = p_{i}(x_{i}) p_{j}(x_{j}).
-\label{eq:3_2}
-\end{equation}
-上述表达在概率意义下对两机碰撞事件作出了严格定义，但其计算形式本质上仍是关于联合分布的二重积分，难以直接用于后续的规划建模与解析表达构造。
+其中 $I_{C_{ij}}(x_{i}, x_{j})$ 为碰撞事件示性函数，$p_{ij}(x_{i}, x_{j})$ 为两机位置的联合概率密度函数。在各无人机位置误差相互独立的假设下，$p_{ij}(x_{i}, x_{j}) = p_{i}(x_{i}) p_{j}(x_{j})$。式(\ref{eq:3_1})给出了两机碰撞概率的基本形式，但其仍为关于联合分布的二重积分，难以直接用于在线原语评价。
 
-为此，本文采用小体积假设对碰撞概率进行近似建模，其核心目的在于将原本难以直接计算的联合概率积分转化为便于分析和应用的闭式表达。考虑由 $N$ 架无人机构成的平面正 $N$ 边形编队，设编队中心为 $c$，中心到各顶点的标称距离为 $d$，并引入缩放因子 $k$ 用于描述编队整体尺度的变化。记第 $i$ 架无人机所对应顶点的相位角为
-\begin{equation}
-\theta_{i} = \theta_{0} + \frac{2\pi (i-1)}{N}, \qquad i=1,2,\ldots,N,
-\label{eq:3_3}
-\end{equation}
-则对应的单位方向向量可表示为
-\begin{equation}
-u_{i} =
-\begin{bmatrix}
-\cos \theta_{i}\\
-\sin \theta_{i}
-\end{bmatrix}.
-\label{eq:3_4}
-\end{equation}
-于是，第 $i$ 架无人机的期望位置可写为
-\begin{equation}
-\mu_{i}(k) = c + k d \, u_{i}.
-\label{eq:3_5}
-\end{equation}
-其中，$k=1$ 对应于标称编队尺度，$k<1$ 表示编队收缩，$k>1$ 表示编队扩张。由此可知，缩放因子 $k$ 统一控制了整个编队的空间尺度变化，且任意两架无人机之间的期望间距均随 $k$ 的变化而同步改变。
+为得到适用于规划层的解析表达，局部规划层将编队近似为平面正 $N$ 边形。设编队中心为 $c$，中心到各顶点的标称距离为 $d$，缩放因子为 $k$。第 $i$ 架无人机对应顶点的相位角为 $\theta_{i}=\theta_{0}+2\pi(i-1)/N$，其中 $i=1,2,\ldots,N$；单位方向向量为 $u_{i}=[\cos\theta_{i},\sin\theta_{i}]^{\top}$；期望位置为 $\mu_{i}(k)=c+kd\,u_{i}$。$k=1$ 对应标称尺度，$k<1$ 表示收缩，$k>1$ 表示扩张。
 
-在定位误差建模方面，本文假设各无人机的位置误差相互独立，且均服从高斯分布，则第 $i$ 架无人机的实际位置可表示为
+在该编队近似下，若各无人机的位置误差相互独立且服从高斯分布，则第 $i$ 架无人机的实际位置、两机相对位置及其分布满足
 \begin{equation}
-x_{i} \sim \mathcal{N}\bigl(\mu_{i}(k), \Sigma_{i}\bigr),
-\label{eq:3_6}
+\begin{aligned}
+x_{i} &\sim \mathcal{N}\bigl(\mu_{i}(k), \Sigma_{i}\bigr),\\
+z_{ij} &= x_{i} - x_{j},\\
+z_{ij} &\sim \mathcal{N}\bigl(\mu_{ij}(k), \Sigma_{ij}\bigr),\\
+\mu_{ij}(k) &= \mu_{i}(k) - \mu_{j}(k) = k d (u_{i} - u_{j}),\\
+\Sigma_{ij} &= \Sigma_{i} + \Sigma_{j}.
+\end{aligned}
+\label{eq:relative_position_distribution}
 \end{equation}
-其中，$\Sigma_{i}$ 为第 $i$ 架无人机的位置协方差矩阵，用于描述其定位误差的统计特性。对于任意两架无人机 $i$ 与 $j$，定义其相对位置为
-\begin{equation}
-z_{ij} = x_{i} - x_{j}.
-\label{eq:3_7}
-\end{equation}
-由于相互独立的高斯随机变量之差仍服从高斯分布，因此有
-\begin{equation}
-z_{ij} \sim \mathcal{N}\bigl(\mu_{ij}(k), \Sigma_{ij}\bigr),
-\label{eq:3_8}
-\end{equation}
-其中
-\begin{equation}
-\mu_{ij}(k) = \mu_{i}(k) - \mu_{j}(k) = k d (u_{i} - u_{j}),
-\label{eq:3_9a}
-\end{equation}
-\begin{equation}
-\Sigma_{ij} = \Sigma_{i} + \Sigma_{j}.
-\label{eq:3_9b}
-\end{equation}
-上述结果表明，任意两机之间的相对均值位置由编队构型及缩放因子 $k$ 共同决定，而相对不确定性则由两机各自的定位误差叠加形成。因而，编队尺度变化不仅改变无人机之间的期望间距，同时也通过相对位置分布直接影响两机碰撞风险的概率特性。
+由式(\ref{eq:relative_position_distribution})可见，$\mu_{ij}(k)=k d (u_{i}-u_{j})$，编队缩放直接作用于两机相对位置分布的均值。
 
-进一步地，为便于建立明确的碰撞判定关系，将每架无人机的安全包络近似为半径为 $r_{s}$ 的圆盘，则两机发生碰撞可等价为两圆盘发生相交。将其转化至相对坐标空间后，碰撞条件可表示为相对位置落入某一圆形危险域。记碰撞判定半径为
+进一步将每架无人机的安全包络近似为半径为 $r_{s}$ 的圆盘，则两机碰撞可等价为两圆盘相交。转到相对坐标空间后，碰撞判定半径为 $R_{c}=2r_{s}$，碰撞事件为 $C_{ij}: \|z_{ij}\|\le R_{c}$。记 $p_{z_{ij}}(z)$ 为随机变量 $z_{ij}$ 的概率密度函数，则碰撞概率为
 \begin{equation}
-R_{c} = 2 r_{s},
-\label{eq:3_10}
+P_{ij}^{\mathrm{col}}(k) = \int_{\|z\|\le R_{c}} p_{z_{ij}}(z) \, \mathrm{d}z.
+\label{eq:relative_collision_probability}
 \end{equation}
-则两机碰撞事件可写为
-\begin{equation}
-C_{ij}: \|z_{ij}\| \le R_{c}.
-\label{eq:3_11}
-\end{equation}
-在此基础上，两机碰撞概率可进一步表示为
-\begin{equation}
-P_{ij}^{\mathrm{col}}(k) = \int_{\|z\|\le R_{c}} p_{z_{ij}}(z) \, \mathrm{d}z,
-\label{eq:3_12}
-\end{equation}
-其中，$p_{z_{ij}}(z)$ 为相对位置随机变量 $z_{ij}$ 的概率密度函数。通过上述处理，原始的两机碰撞事件已由占据区域是否相交，转化为相对位置随机变量是否进入危险域的概率事件，从而为后续概率近似提供了清晰的数学表达形式。
-
-在小体积假设下，当危险域 $\|z\|\le R_{c}$ 相对于概率密度函数的变化尺度足够小时，可将危险域内部的概率密度近似视为常值。基于这一假设，两机碰撞概率可近似表示为危险域面积与原点处概率密度值的乘积，即
+式(\ref{eq:relative_collision_probability})将机间碰撞表示为相对位置随机变量进入危险域的概率。在小体积近似下，当危险域 $\|z\|\le R_{c}$ 相对于概率密度函数的变化尺度足够小时，可将危险域内的概率密度视为常值，于是有
 \begin{equation}
 P_{ij}^{\mathrm{col}}(k) \approx \pi R_{c}^{2} \, p_{z_{ij}}(0).
 \label{eq:3_13}
 \end{equation}
-由于 $z_{ij}$ 服从二维高斯分布，其概率密度函数为
+式(\ref{eq:3_13})给出了小体积近似下的碰撞概率表达。由于 $z_{ij}$ 服从二维高斯分布，其概率密度函数及在原点处的取值分别为
 \begin{equation}
-p_{z_{ij}}(z) = \frac{1}{2\pi \sqrt{\det(\Sigma_{ij})}}
-\exp\!\left(-\frac{1}{2}(z-\mu_{ij}(k))^{\top}\Sigma_{ij}^{-1}(z-\mu_{ij}(k))\right),
-\label{eq:3_14}
+\begin{aligned}
+p_{z_{ij}}(z) ={}& \frac{1}{2\pi \sqrt{\det(\Sigma_{ij})}}\\
+&\times \exp\!\left(-\frac{1}{2}(z-\mu_{ij}(k))^{\top}\Sigma_{ij}^{-1}(z-\mu_{ij}(k))\right),
+\end{aligned}
+\label{eq:relative_position_pdf}
 \end{equation}
-因此在 $z=0$ 处有
 \begin{equation}
-p_{z_{ij}}(0) = \frac{1}{2\pi \sqrt{\det(\Sigma_{ij})}}
-\exp\!\left(-\frac{1}{2}\mu_{ij}(k)^{\top}\Sigma_{ij}^{-1}\mu_{ij}(k)\right).
-\label{eq:3_15}
+\begin{aligned}
+p_{z_{ij}}(0) ={}& \frac{1}{2\pi \sqrt{\det(\Sigma_{ij})}}\\
+&\times \exp\!\left(-\frac{1}{2}\mu_{ij}(k)^{\top}\Sigma_{ij}^{-1}\mu_{ij}(k)\right).
+\end{aligned}
+\label{eq:relative_position_pdf_origin}
 \end{equation}
-将其代入前式，可得两机碰撞概率的近似闭式表达为
+式(\ref{eq:relative_position_pdf})和式(\ref{eq:relative_position_pdf_origin})分别给出了相对位置概率密度及其原点取值，代入式(\ref{eq:3_13})可得
 \begin{equation}
-P_{ij}^{\mathrm{col}}(k) \approx \frac{R_{c}^{2}}{2\sqrt{\det(\Sigma_{ij})}}
-\exp\!\left(-\frac{1}{2}\mu_{ij}(k)^{\top}\Sigma_{ij}^{-1}\mu_{ij}(k)\right).
-\label{eq:3_16}
+\begin{aligned}
+P_{ij}^{\mathrm{col}}(k) \approx{}& \frac{R_{c}^{2}}{2\sqrt{\det(\Sigma_{ij})}}\\
+&\times \exp\!\left(-\frac{1}{2}\mu_{ij}(k)^{\top}\Sigma_{ij}^{-1}\mu_{ij}(k)\right).
+\end{aligned}
+\label{eq:collision_probability_mean_covariance}
 \end{equation}
-进一步代入
+式(\ref{eq:collision_probability_mean_covariance})保留了均值与协方差对碰撞概率的影响，进一步代入 $\mu_{ij}(k) = k d (u_{i}-u_{j})$ 和 $\Sigma_{ij} = \Sigma_{i}+\Sigma_{j}$，得到
 \begin{equation}
-\mu_{ij}(k) = k d (u_{i}-u_{j}), \qquad \Sigma_{ij} = \Sigma_{i}+\Sigma_{j},
-\label{eq:3_17}
-\end{equation}
-可得
-\begin{equation}
-P_{ij}^{\mathrm{col}}(k) \approx \frac{R_{c}^{2}}{2\sqrt{\det(\Sigma_{i}+\Sigma_{j})}}
-\exp\!\left(-\frac{1}{2}k^{2}d^{2}(u_{i}-u_{j})^{\top}(\Sigma_{i}+\Sigma_{j})^{-1}(u_{i}-u_{j})\right).
+\begin{aligned}
+P_{ij}^{\mathrm{col}}(k) \approx{}& \frac{R_{c}^{2}}{2\sqrt{\det(\Sigma_{i}+\Sigma_{j})}}\\
+&\times \exp\!\left(-\frac{1}{2}k^{2}d^{2}(u_{i}-u_{j})^{\top}
+(\Sigma_{i}+\Sigma_{j})^{-1}(u_{i}-u_{j})\right).
+\end{aligned}
 \label{eq:3_18}
 \end{equation}
-该式清晰表明，缩放因子 $k$ 对碰撞风险的影响并非线性关系，而是以 $k^{2}$ 的形式进入指数项。当编队收缩时，$k$ 取值减小，任意两机的期望间距随之减小，两机碰撞概率相应增大；当编队扩张时，$k$ 增大，碰撞概率则随之减小。由此，编队尺度变化与内部碰撞风险之间的非线性耦合关系得到了显式刻画，同时也为后续构造仅依赖于编队尺度变量的整体风险代价提供了直接依据。
+由式(\ref{eq:3_18})可知，碰撞概率随 $k$ 的减小而升高，且变化规律进入指数项。编队收缩越明显，机间风险增长越快。
 
-对于正 $N$ 边形编队而言，尽管不同无人机组合在几何位置关系和误差参数上可能存在差异，但各组合碰撞概率在函数结构上具有一致性，均可归结为关于 $k^{2}$ 的指数函数。因此，若研究重点在于编队整体尺度变化对内部避撞风险的影响，而非某一特定无人机对的局部碰撞差异，则无需对各无人机组合分别设置独立权重。基于这一考虑，本文将全体无人机组合的风险贡献统一等效为一个整体编队碰撞代价，以刻画编队收缩或扩张过程中内部碰撞风险的整体变化趋势。
-
-据此，定义整体编队碰撞代价为
+对于正 $N$ 边形编队，各无人机对的碰撞概率在函数形式上保持一致，均可写成关于 $k^{2}$ 的指数函数。局部规划层将编队缩放与碰撞概率之间的关系等效为编队内部碰撞代价
 \begin{equation}
 J_{\mathrm{col}}(k) = \alpha \exp(-\beta k^{2}),
 \label{eq:3_19}
 \end{equation}
-其中，$\alpha>0$ 为比例系数，$\beta>0$ 为由编队几何尺寸、定位误差水平以及安全间隔要求共同决定的等效参数。进一步地，在后续优化模型中，可将比例系数 $\alpha$ 吸收到总代价函数的权重项中，从而得到更为简洁的表示形式
-\begin{equation}
-J_{\mathrm{col}}(k) \propto \exp(-\beta k^{2}).
-\label{eq:3_20}
-\end{equation}
-上述整体碰撞代价以缩放因子 $k$ 为唯一自变量，在保持概率建模物理意义的同时，也使得后续优化模型具有更好的结构性和表达紧凑性。
+其中 $\alpha>0$ 为比例系数，$\beta>0$ 为由编队几何尺寸、位置不确定性水平和安全间隔共同决定的等效参数。将比例系数吸收到总代价权重后，可简写为 $J_{\mathrm{col}}(k) \propto \exp(-\beta k^{2})$。
 
-综上，本文在独立高斯定位误差假设下，将编队内部碰撞建模为相对位置随机变量落入危险域的概率事件，并通过小体积假设将原本以二重积分形式给出的碰撞概率化简为闭式表达。进一步结合正 $N$ 边形编队的几何结构，构造了仅与缩放因子 $k$ 相关的整体编队碰撞代价，从而建立了定位误差条件下编队内部避撞的概率模型。
+\section{基于运动原语的多无人机协同运动规划方法}
 
-\section{算法描述}
+式(\ref{eq:3_19})给出的碰撞代价把编队尺度变化与内部风险联系起来，使缩放动作能够直接参与局部决策。运动原语构造与评价过程将该代价嵌入原语库，形成面向受限空间通行的多无人机协同运动规划方法。
 
-\section{面向不确定性的编队避撞轨迹规划方法}
+碰撞代价进入原语评价后，局部规划不再只选择几何上最接近目标的动作，而是在有限候选集中同时比较目标推进、内部风险和障碍净空。为满足低空物流场景中的实时重规划需求，规划框架采用基于离散 MP 的分层结构。每个重规划周期内，规划器根据当前编队中心状态、目标方向和局部障碍信息，将路径模板与离散缩放动作映射到当前局部坐标系，并选择代价最小的原语作为局部末端状态；轨迹生成模块再将该末端状态转化为连续参考轨迹，底层控制器完成闭环跟踪。在线决策因此被限制在有限候选集内，规划开销保持稳定，风险建模和动力学可执行性也在同一滚动周期内得到处理。整体的多无人机协同运动规划方法框架如图~\ref{fig:part2algorithm} 所示。
 
-针对上一节建立的定位误差条件下编队避撞建模，本文采用一种基于离散运动原语的局部规划方法。考虑到低空物流场景中的编队飞行同时要求规划具备实时性、避障性和构型协调性，若直接在连续高维状态空间内进行在线优化，难以兼顾计算效率与规划稳定性。基于此，本文将编队局部规划组织为“运动原语生成与选择—连续轨迹生成—闭环控制跟踪”三个层次：首先，在每个重规划周期内，从预先构造的有限候选原语集合中选择当前最优原语，以确定该周期内的编队局部运动方式；随后，根据所选原语给出的末端状态生成连续参考轨迹；最后，由底层控制器对参考轨迹进行跟踪执行。该方法避免了在每个周期内直接求解复杂的连续优化问题，并便于将编队尺度调节、局部避障与目标推进统一纳入同一规划框架。
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{pic/part2pic/Algorithm.png}
+    \caption{基于运动原语的多无人机协同运动规划方法示意}
+    \label{fig:part2algorithm}
+\end{figure}
 
-为保持编队运动的一致性，本文在规划层不对各无人机分别独立搜索局部轨迹，而是先规划编队中心在局部时域内的参考运动，再依据预设构型关系恢复各成员的参考轨迹。设编队中心参考轨迹为 $p_{c}^{\mathrm{ref}}(t)$，标准构型下第 $i$ 架无人机相对于编队中心的相对偏移为 $r_{i}^{0}$，则第 $i$ 架无人机的参考位置表示为
+\subsection{原语构造与评价}
+
+规划层不对各无人机分别独立搜索局部轨迹，而是先规划编队中心在局部时域内的参考运动，再依据标准构型恢复各成员的参考轨迹。设编队中心参考轨迹为 $p_{c}^{\mathrm{ref}}(t)$，标准构型下第 $i$ 架无人机相对于编队中心的相对偏移为 $r_{i}^{0}$，则第 $i$ 架无人机的参考位置为
 \begin{equation}
 p_{i}^{\mathrm{ref}}(t) = p_{c}^{\mathrm{ref}}(t) + k(t) r_{i}^{0}, \qquad i=1,2,\ldots,N,
+\label{eq:member_reference_from_center}
 \end{equation}
-其中，$k(t)$ 表示当前规划周期内的尺度调节动作。本文将尺度调节离散为三个候选动作
-\begin{equation}
-k(t) \in \{0.98,\,1.00,\,1.02\}.
-\end{equation}
-其中，$k=1.00$ 表示保持标准编队尺度，$k<1$ 表示轻微收缩，$k>1$ 表示轻微扩张。由此，局部规划阶段的决策结果同时决定编队中心的推进方式和编队构型的尺度调整方式。
+式(\ref{eq:member_reference_from_center})中，$k(t)$ 表示当前规划周期内的缩放动作。缩放动作离散为 $k(t) \in \{0.98,\,1.00,\,1.02\}$，分别对应轻微收缩、标准尺度和轻微扩张。
 
-在此基础上，构造离散运动原语库。运动原语用于描述编队在有限局部时域内可能采取的典型运动，其基本单元由局部路径模板与尺度调节动作共同组成。设局部规划坐标系以前向轴为 $x$ 轴，则首先定义直线型路径模板
+离散 MP 库由路径模板与缩放动作共同构成，用于描述编队在有限局部时域内可能采取的典型机动。设局部规划坐标系以前向轴为 $x$ 轴，直线型路径模板定义为
 \begin{equation}
-\rho_{\mathrm{line}}(s) =
-\begin{bmatrix}
-s\\0\\0
-\end{bmatrix}, \qquad s\in[0,L],
+\rho_{\mathrm{line}}(s) = [s,0,0]^{\top}, \qquad s\in[0,L],
+\label{eq:line_motion_primitive}
 \end{equation}
-其中，$L$ 为局部规划长度。该路径描述编队沿当前主方向推进的局部运动。
-
-为刻画局部绕行与转向机动，进一步引入曲线型路径模板。对于给定弧长 $L$ 和曲率半径 $R$，定义基础圆弧路径
+式(\ref{eq:line_motion_primitive})中，$L$ 为局部规划长度。为表征局部绕行与转向，引入曲线型路径模板。对给定弧长 $L$ 和曲率半径 $R$，定义基础圆弧路径
 \begin{equation}
 \rho_{\mathrm{arc}}(\theta) =
 \begin{bmatrix}
@@ -309,110 +163,265 @@ R(1-\cos\theta)\\
 \end{bmatrix}, \qquad
 \theta \in [0,\theta_{\max}], \qquad
 \theta_{\max} = \frac{L}{R}.
+\label{eq:arc_motion_primitive}
 \end{equation}
-考虑到无人机编队运行于三维空间，对基础圆弧进一步绕局部前向轴进行离散旋转。设旋转角为 $\phi$，则对应的三维路径模板为
+式(\ref{eq:arc_motion_primitive})给出了基础圆弧路径模板。再将其绕局部前向轴离散旋转，设旋转角为 $\phi$，则对应三维路径模板为
 \begin{equation}
 \rho_{\mathrm{arc}}^{(\phi)}(\theta) = R_{x}(\phi) \, \rho_{\mathrm{arc}}(\theta),
+\label{eq:rotated_arc_motion_primitive}
 \end{equation}
-其中，$R_{x}(\phi)$ 为绕局部 $x$ 轴的旋转矩阵。通过对 $\phi$ 进行有限离散采样，可以得到覆盖不同侧向绕行方向的局部路径模板集合 $M$。
+式(\ref{eq:rotated_arc_motion_primitive})中，$R_{x}(\phi)$ 为绕局部 $x$ 轴的旋转矩阵。对 $\phi$ 进行有限采样后，可得到覆盖不同侧向绕行方向的模板集合 $M$。路径模板与离散缩放动作共同构成 MP 库，单个原语记为 $\pi = (\rho, k)$，其中 $\rho\in M$、$k\in\{0.98,1.00,1.02\}$，完整原语集合为 $\Pi = M \times \{0.98,1.00,1.02\}$。原语同时描述局部路径机动和编队尺度变化，使前向推进、侧向绕行和轻微尺度调整能够在同一候选集中评价；候选集规模保持固定，在线计算量也随之保持稳定。
 
-将路径模板集合与离散尺度动作集合组合，构成完整运动原语库。于是，单个运动原语定义为
+原语库在局部坐标系下预先构造，每个重规划周期开始时根据当前任务方向映射到全局空间。设当前规划时刻为 $t$，编队中心位置为 $p_{c}(t)$，当前对齐方向单位向量为 $d(t)$，构造旋转矩阵 $R(t)$ 使局部前向轴与 $d(t)$ 对齐，则候选原语 $\pi=(\rho,k)$ 对应的编队中心候选轨迹写为
 \begin{equation}
-\pi = (\rho, k), \qquad \rho\in M, \qquad k\in\{0.98,1.00,1.02\},
+\begin{aligned}
+p_{c,\pi}(\tau) &= p_{c}(t) + R(t)\rho(\tau),\\
+p_{i,\pi}(\tau) &= p_{c,\pi}(\tau) + k r_{i}^{0}, \qquad i=1,2,\ldots,N,
+\end{aligned}
+\label{eq:candidate_primitive_trajectory}
 \end{equation}
-完整原语集合记为
-\begin{equation}
-\Pi = M \times \{0.98,1.00,1.02\}.
-\end{equation}
-单个原语同时确定了局部时域内的机动路径和编队尺度动作，从而使局部路径绕行与构型调整能够在同一原语选择过程中协同完成。
+式(\ref{eq:candidate_primitive_trajectory})中，$\tau$ 为局部时域内的路径参数，$p_{i,\pi}(\tau)$ 为第 $i$ 架无人机在原语 $\pi$ 下的候选轨迹。
 
-由于原语库是在局部坐标系下预先构造的，因此在每个重规划周期开始时，需要根据当前任务方向将其映射到全局空间。设当前规划时刻为 $t$，编队中心当前位置为 $p_{c}(t)$，当前对齐方向单位向量为 $d(t)$，则构造旋转矩阵 $R(t)$，使局部前向轴与 $d(t)$ 对齐。于是，候选原语 $\pi=(\rho,k)$ 对应的编队中心候选轨迹写为
+原语选择阶段需要对全部候选动作统一评价。设环境障碍表面离散点集为 $P_{\mathrm{obs}}$，局部执行区间为 $\mathcal{T}_{\pi}$，则候选原语 $\pi$ 在整个局部执行区间内与障碍物的最小距离定义为
 \begin{equation}
-p_{c,\pi}(\tau) = p_{c}(t) + R(t)\rho(\tau),
+d_{\min}^{\mathrm{obs}}(\pi) =
+\min_{\substack{i=1,\ldots,N\\ \tau\in\mathcal{T}_{\pi}\\ q\in P_{\mathrm{obs}}}}
+\|p_{i,\pi}(\tau)-q\|.
+\label{eq:minimum_obstacle_clearance}
 \end{equation}
-其中 $\tau$ 为局部时域内的路径参数。进一步，根据编队构型映射关系，可得第 $i$ 架无人机在该原语下的候选轨迹
-\begin{equation}
-p_{i,\pi}(\tau) = p_{c,\pi}(\tau) + k r_{i}^{0}, \qquad i=1,2,\ldots,N.
-\end{equation}
-因此，任一候选原语均对应于整个编队在当前规划周期内的一组候选运动。
-
-在原语选择阶段，需要对全部候选原语进行统一评价。设环境障碍表面离散点集为 $P_{\mathrm{obs}}$，则候选原语 $\pi$ 在整个局部执行区间内与障碍物的最小距离定义为
-\begin{equation}
-d_{\min}^{\mathrm{obs}}(\pi) = \min_{i\in\{1,\ldots,N\}}\;\min_{\tau}\;\min_{q\in P_{\mathrm{obs}}} \|p_{i,\pi}(\tau)-q\|.
-\end{equation}
-该量用于表征候选原语在局部时域内的最小障碍间隔，并作为障碍代价构造的基础。
-
-在此基础上，定义候选原语的总代价为
+式(\ref{eq:minimum_obstacle_clearance})给出候选原语在当前周期内的最小障碍净空。候选原语的总代价定义为
 \begin{equation}
 J(\pi) = J_{\mathrm{goal}}(\pi) + J_{\mathrm{col}}(\pi) + J_{\mathrm{obs}}(\pi),
+\label{eq:primitive_total_cost}
 \end{equation}
-其中，$J_{\mathrm{goal}}(\pi)$ 为目标推进项，$J_{\mathrm{col}}(\pi)$ 为编队内部碰撞风险代价，$J_{\mathrm{obs}}(\pi)$ 为障碍安全裕度代价。
-
-目标推进项采用候选原语末端编队中心位置与目标点之间的距离：
+式(\ref{eq:primitive_total_cost})中，$J_{\mathrm{goal}}(\pi)$ 为目标推进项，$J_{\mathrm{col}}(\pi)$ 为编队内部碰撞代价，$J_{\mathrm{obs}}(\pi)$ 为障碍安全裕度代价。目标推进项采用候选原语末端编队中心位置与目标点之间的距离：
 \begin{equation}
-J_{\mathrm{goal}}(\pi) = \|p_{c,\pi}^{\mathrm{end}} - p_{g}\|,
+J_{\mathrm{goal}}(\pi)=\|p_{c,\pi}^{\mathrm{end}} - p_{g}\|,
+\label{eq:goal_progress_cost}
 \end{equation}
-其中，$p_{c,\pi}^{\mathrm{end}}$ 为原语 $\pi$ 对应的编队中心末端位置，$p_{g}$ 为目标点。
-
-对于编队内部碰撞风险，本文采用单独的收缩比率变量 $\kappa\in(0,1]$ 进行表述，并通过其刻画编队尺度变化对内部碰撞概率的影响。这里，$\kappa$ 表示相对于标准构型的等效收缩比率，$\kappa=1$ 对应标准尺度状态。基于前述碰撞概率分析，整体编队碰撞代价定义为
+式(\ref{eq:goal_progress_cost})中，$p_{c,\pi}^{\mathrm{end}}$ 为原语 $\pi$ 对应的编队中心末端位置。编队内部碰撞代价沿用式(\ref{eq:3_19})，并直接使用原语中的缩放因子 $k$。障碍安全裕度代价先定义 $\Delta(\pi)=d_{\min}^{\mathrm{obs}}(\pi)-r_{\mathrm{safe}}(k)$，再写为
 \begin{equation}
-J_{\mathrm{col}}(\pi) = \alpha \exp(-\beta \kappa^{2}), \qquad \alpha>0,\ \beta>0,
+J_{\mathrm{obs}}(\pi)=\max\{0,\, d_{\mathrm{buf}}-\Delta(\pi)\}.
 \end{equation}
-其中，$\alpha$ 为比例系数，$\beta$ 为由编队几何尺度、定位误差水平和安全间隔要求共同决定的等效参数。该定义下，$\kappa=1$ 时 $J_{\mathrm{col}}(\pi)$ 取最小值；当等效收缩比率减小时，该代价单调增大。局部原语中的尺度动作 $k$ 决定了当前周期内的几何尺度变化，并进一步对应于碰撞代价计算中的等效收缩比率 $\kappa$。
-
-障碍安全裕度代价定义为
-\begin{equation}
-\Delta(\pi) = d_{\min}^{\mathrm{obs}}(\pi) - r_{\mathrm{safe}}(k),
-\end{equation}
-\begin{equation}
-J_{\mathrm{obs}}(\pi) = \max\{0,\, d_{\mathrm{buf}} - \Delta(\pi)\},
-\end{equation}
-其中，$r_{\mathrm{safe}}(k)$ 为尺度动作 $k$ 下的有效安全边界，$d_{\mathrm{buf}}$ 为障碍缓冲距离。该项将候选原语在局部时域内的障碍安全裕度直接纳入代价评价。
-
-于是，当前重规划周期内的最优原语由如下准则确定：
+原语评价时，目标推进项引导编队向目标区域运动，内部碰撞代价抑制过度收缩带来的机间风险，障碍安全裕度代价避免候选轨迹贴近外部障碍。三者共同决定当前周期的原语选择结果。当前重规划周期内选取总代价最小的候选原语作为最优原语：
 \begin{equation}
 \pi^{*} = \arg\min_{\pi\in\Pi} J(\pi).
 \end{equation}
-当最优原语 $\pi^{*}$ 被选定后，即可得到当前局部时域内的编队末端边界条件。设其对应的编队中心末端位置为 $p_{c,\pi^{*}}^{\mathrm{end}}$，尺度动作为 $k^{*}$，则第 $i$ 架无人机在该周期末端的参考位置为
+设其对应的编队中心末端位置为 $p_{c,\pi^{*}}^{\mathrm{end}}$，缩放因子为 $k^{*}$，则第 $i$ 架无人机在该周期末端的参考位置满足
 \begin{equation}
 p_{i}^{\mathrm{end}} = p_{c,\pi^{*}}^{\mathrm{end}} + k^{*} r_{i}^{0}, \qquad i=1,2,\ldots,N.
+\label{eq:primitive_terminal_position}
 \end{equation}
-至此，原语选择结果已转化为整个编队在当前规划周期内的一组末端参考状态。
+式(\ref{eq:primitive_terminal_position})给出了最优原语确定后各无人机的周期末端参考位置。
 
-为将离散末端状态转化为连续可执行轨迹，进一步采用 minimum snap 方法构造各无人机的局部参考轨迹。设第 $i$ 架无人机当前状态为
-\begin{equation}
-x_{i}(t) = [p_{i}(t), v_{i}(t), a_{i}(t)],
-\end{equation}
-其中 $p_{i}(t)$、$v_{i}(t)$ 和 $a_{i}(t)$ 分别表示当前位置、速度和加速度。以当前状态作为起始边界，以 $p_{i}^{\mathrm{end}}$ 作为终端位置边界，并取终端速度与终端加速度为零：
-\begin{equation}
-v_{i}(T)=0, \qquad a_{i}(T)=0,
-\end{equation}
-则第 $i$ 架无人机的局部参考轨迹通过求解
+\subsection{轨迹生成与跟踪}
+
+在最优原语确定后，为将离散末端状态转化为连续可执行轨迹，进一步采用 minimum snap 方法构造各无人机的局部参考轨迹。设第 $i$ 架无人机当前状态为 $x_{i}(t) = [p_{i}(t), v_{i}(t), a_{i}(t)]$，其中 $p_{i}(t)$、$v_{i}(t)$ 和 $a_{i}(t)$ 分别表示当前位置、速度和加速度。以当前状态作为起始边界，以 $p_{i}^{\mathrm{end}}$ 作为终端位置边界，并令终端速度与终端加速度为零，即 $v_{i}(T)=0$、$a_{i}(T)=0$，则第 $i$ 架无人机的局部参考轨迹可通过求解
 \begin{equation}
 \min_{p_{i}^{\mathrm{ref}}(t)} \int_{t}^{T} \left\|\frac{\mathrm{d}^{4} p_{i}^{\mathrm{ref}}(\tau)}{\mathrm{d}\tau^{4}}\right\|^{2} \mathrm{d}\tau
+\label{eq:minimum_snap_objective}
 \end{equation}
-获得，其边界条件满足
+式(\ref{eq:minimum_snap_objective})以 snap 积分最小为优化目标，其边界条件为
 \begin{equation}
-p_{i}^{\mathrm{ref}}(t) = p_{i}(t), \qquad p_{i}^{\mathrm{ref}}(T) = p_{i}^{\mathrm{end}},
+\begin{aligned}
+p_{i}^{\mathrm{ref}}(t) &= p_{i}(t), \qquad &p_{i}^{\mathrm{ref}}(T) &= p_{i}^{\mathrm{end}},\\
+\dot{p}_{i}^{\mathrm{ref}}(t) &= v_{i}(t), \qquad &\ddot{p}_{i}^{\mathrm{ref}}(t) &= a_{i}(t),\\
+\dot{p}_{i}^{\mathrm{ref}}(T) &= 0, \qquad &\ddot{p}_{i}^{\mathrm{ref}}(T) &= 0.
+\end{aligned}
+\label{eq:minimum_snap_boundary}
 \end{equation}
-\begin{equation}
-\dot{p}_{i}^{\mathrm{ref}}(t) = v_{i}(t), \qquad \ddot{p}_{i}^{\mathrm{ref}}(t) = a_{i}(t),
-\end{equation}
-\begin{equation}
-\dot{p}_{i}^{\mathrm{ref}}(T) = 0, \qquad \ddot{p}_{i}^{\mathrm{ref}}(T) = 0.
-\end{equation}
-由此，minimum snap 模块的输入为各无人机当前状态以及由原语选择得到的局部末端参考状态，输出为当前规划周期内各无人机的连续参考轨迹。该步骤将原语选择得到的离散局部目标转化为满足平滑性要求的连续轨迹段。
+式(\ref{eq:minimum_snap_boundary})给出了当前状态与终端静止条件共同构成的轨迹边界约束。
 
-在执行层，采用 $SE(3)$ 几何控制器对上述参考轨迹进行跟踪。设第 $i$ 架无人机的位置误差和速度误差分别为
-\begin{equation}
-e_{p,i} = p_{i} - p_{i}^{\mathrm{ref}}, \qquad e_{v,i} = v_{i} - \dot{p}_{i}^{\mathrm{ref}},
-\end{equation}
-则其期望平动控制量可写为
+执行层采用 SE(3) 几何控制器跟踪 minimum snap 生成的参考轨迹。设第 $i$ 架无人机的位置误差和速度误差分别为 $e_{p,i} = p_{i} - p_{i}^{\mathrm{ref}}$ 和 $e_{v,i} = v_{i} - \dot{p}_{i}^{\mathrm{ref}}$，则其期望平动控制量为
 \begin{equation}
 f_{i}^{*} = -m_{i} k_{p} e_{p,i} - m_{i} k_{v} e_{v,i} + m_{i} g e_{3} + m_{i} \ddot{p}_{i}^{\mathrm{ref}},
+\label{eq:se3_translational_control}
 \end{equation}
-其中，$m_{i}$ 为无人机质量，$k_{p}$ 和 $k_{v}$ 分别为位置与速度反馈增益，$g$ 为重力加速度，$e_{3} = [0,0,1]^{\top}$。控制器进一步结合姿态误差生成姿态与推力指令，实现对连续参考轨迹的闭环跟踪。该模块输入为规划层生成的参考位置、速度和加速度，输出为无人机执行控制输入。
+式(\ref{eq:se3_translational_control})中，$m_{i}$ 为无人机质量，$k_{p}$ 和 $k_{v}$ 分别为位置与速度反馈增益，$g$ 为重力加速度，$e_{3} = [0,0,1]^{\top}$。控制器进一步结合姿态误差生成姿态与推力指令，实现闭环跟踪。
 
-综上，本文方法首先通过离散运动原语库构造编队在局部时域内的候选运动集合；随后，在目标推进、编队内部碰撞风险与障碍安全裕度构成的统一代价框架下完成最优原语选择，得到整个编队的局部末端状态；进而，采用 minimum snap 方法生成各无人机的连续参考轨迹，并由 $SE(3)$ 控制器完成闭环跟踪。通过上述过程，编队能够在存在定位误差和障碍约束的环境中逐周期更新局部运动，并最终在保持整体构型协调的前提下被导引至目标位置。
+minimum snap 轨迹生成与 SE(3) 控制器共同完成局部规划结果向执行层的转换。原语选择给出局部时域内的末端几何目标，minimum snap 模块将其转化为满足速度和加速度边界条件的参考轨迹，底层控制器再依据轨迹误差完成闭环跟踪。编队在滚动时域内重复原语选择、轨迹生成与闭环跟踪流程，局部状态、障碍净空和缩放动作随环境约束持续更新；当编队接近窄缝时，规划器通过重新权衡目标推进、编队尺度和安全裕度，形成面向受限空间的在线调整机制。
+
+\section{仿真验证}
+
+为验证所提方法在受限通道中的适用性，仿真验证在 PyBullet 物理引擎中构建四机编队窄缝穿越场景。仿真实验在 Ubuntu 22.04 平台上完成，硬件配置为 Intel Core i9-13900KF 处理器和 62 GiB 内存。编队采用标称构型间距为 $0.8\,\mathrm{m}$ 的四机编队，编队中心从 $(-3.0,0.0,1.5)\,\mathrm{m}$ 飞向 $(3.0,0.0,1.5)\,\mathrm{m}$；场景中部布置两块静态长方体障碍物，形成宽度为 $1.4\,\mathrm{m}$ 的通道，用于考察编队在狭窄环境中的尺度调整、最小净空和通过时间。该场景对应受限空间穿越问题。标称尺度下的编队难以直接通过窄缝，而完全分散的独立规避又会削弱编队保持与整体推进效率，因此窄缝场景能够较集中地反映不同规划方法在局部形变、协同一致性和安全约束处理上的差异。其余主要实验参数见表~\ref{tab:formation_mp_sim_setup}。
+
+\setlength{\textfloatsep}{10bp plus 2bp minus 2bp}
+\setlength{\floatsep}{10bp plus 2bp minus 2bp}
+\setlength{\intextsep}{10bp plus 2bp minus 2bp}
+
+\begin{table}[!htbp]
+    \centering
+    \caption{主要实验参数}
+    \label{tab:formation_mp_sim_setup}
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabular}{p{0.30\textwidth}p{0.25\textwidth}p{0.20\textwidth}}
+        \toprule
+        参数 & 数值 & 单位/说明 \\
+        \midrule
+        无人机模型 & Crazyflie 2.0 X（cf2x） & 型号 \\
+        无人机数量 $N$ & 4 & 架 \\
+        单机质量 $m_i$ & 0.027 & kg \\
+        机臂长度 $l_{\mathrm{arm}}$ & 0.0397 & m \\
+        最大速度 $v_{\max}$ & 30 & km/h \\
+        碰撞包络半径 $r_s$ & 0.06 & m \\
+        仿真频率 $f_{\mathrm{sim}}$ & 240 & Hz \\
+        控制频率 $f_{\mathrm{ctrl}}$ & 48 & Hz \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+实验将所提方法与分布式 MP、刚性编队 MP 进行对比。所提方法允许编队在局部规划中按空间约束收缩或恢复；分布式 MP 将各无人机视为独立规划个体，缺少整体尺度协调；刚性编队 MP 始终保持固定构型，只调整整体运动方向。轨迹图用于观察编队在窄缝附近的形变与绕行方式，安全距离曲线和任务完成时间则反映内部安全裕度、障碍净空和通行效率之间的取舍。定量评价中，最小机间距离记为 $d_{\min}^{\mathrm{uav}}$，最小障碍净空距离记为 $d_{\min}^{\mathrm{obs}}$，任务完成时间记为 $T_{\mathrm{task}}$。
+
+\begin{figure}[!htbp]
+    \centering
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/MP_top.png}
+        \makebox[\linewidth][c]{\small\mbox{（a）俯视轨迹}}
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/MP_3d.png}
+        \makebox[\linewidth][c]{\small\mbox{（b）三维轨迹}}
+    \end{minipage}
+    \caption{所提方法的仿真轨迹图}
+    \label{fig:elastic_formation_mp_trajectory}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{pic/part2pic/MP_safety.png}
+    \caption{所提方法的安全距离变化示意图}
+    \label{fig:elastic_formation_mp_safety}
+\end{figure}
+
+图~\ref{fig:elastic_formation_mp_trajectory} 给出了所提方法的轨迹演化过程。编队在接近窄缝前开始收缩横向占据宽度，上下两侧无人机逐步向编队中心靠拢，穿越后再向各自目标构型附近恢复，收缩动作主要集中在障碍邻域，整体运动方向保持一致。图~\ref{fig:elastic_formation_mp_safety} 中，$d_{\min}^{\mathrm{uav}}$ 和 $d_{\min}^{\mathrm{obs}}$ 在穿越阶段同步下降，但全程均保持正值；程序记录的最小缩放比为 $0.437$，与轨迹中的局部收缩过程相一致。编队尺度调整主要发生在通道邻域，离开受限空间后轨迹逐步恢复至接近标称构型的运行状态。
+
+\begin{figure}[!htbp]
+    \centering
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/mp_independent_top.png}
+        \makebox[\linewidth][c]{\small\mbox{（a）俯视轨迹}}
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/mp_independent_3d.png}
+        \makebox[\linewidth][c]{\small\mbox{（b）三维轨迹}}
+    \end{minipage}
+    \caption{分布式 MP 的仿真轨迹图}
+    \label{fig:distributed_mp_trajectory}
+\end{figure}
+
+\begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{pic/part2pic/mp_independent_safety.png}
+    \caption{分布式 MP 的安全距离变化示意图}
+    \label{fig:distributed_mp_safety}
+\end{figure}
+
+图~\ref{fig:distributed_mp_trajectory} 中，各无人机围绕自身局部目标独立调整轨迹，虽均能通过障碍并到达目标附近，但穿越过程中队形被明显拉开，障碍前后伴随额外横向修正。由于穿缝阶段缺少统一的构型收缩动作，轨迹分布较所提方法更为分散。图~\ref{fig:distributed_mp_safety} 中，$d_{\min}^{\mathrm{uav}}$ 和 $d_{\min}^{\mathrm{obs}}$ 均大于所提方法，表明独立规划保留了更大的局部安全裕度，但整体占据范围未得到有效压缩，到达目标区域所需时间也相应增加。
+
+\begin{figure}[!htbp]
+    \centering
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/fixed_formationMP_top.png}
+        \makebox[\linewidth][c]{\small\mbox{（a）俯视轨迹}}
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/fixed_formationMP_3d.png}
+        \makebox[\linewidth][c]{\small\mbox{（b）三维轨迹}}
+    \end{minipage}
+    \caption{刚性编队 MP 的仿真轨迹图}
+    \label{fig:rigid_formation_mp_trajectory}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{pic/part2pic/fixed_formationMP_safety.png}
+    \caption{刚性编队 MP 的安全距离变化示意图}
+    \label{fig:rigid_formation_mp_safety}
+\end{figure}
+
+图~\ref{fig:rigid_formation_mp_trajectory} 中，固定尺度使刚性编队无法通过收缩降低横向占据宽度，编队在窄缝前放弃直接穿越，转而从障碍物上方大幅绕行。俯视轨迹保持原有横向展开形式，三维轨迹则通过明显抬升和延长航迹来绕开受限通道。图~\ref{fig:rigid_formation_mp_safety} 中，$d_{\min}^{\mathrm{uav}}$ 曲线近似保持常值，对应全过程中的编队尺度基本不变；$d_{\min}^{\mathrm{obs}}$ 整体大于所提方法，较大的安全余量由额外绕行距离换得。三组轨迹差异表明，所提方法通过局部收缩在受限空间内保持整体协同，分布式 MP 依赖个体分散规避获得局部安全裕度，刚性编队 MP 则以明显绕行为代价维持固定构型。
+
+\begin{table}[!htbp]
+    \centering
+    \caption{三种方法的定量结果比较}
+    \label{tab:formation_mp_metrics}
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabular}{p{0.28\textwidth}p{0.20\textwidth}p{0.22\textwidth}p{0.18\textwidth}}
+        \toprule
+        方法 & 最小机间距离 $d_{\min}^{\mathrm{uav}}$ / m & 最小障碍净空距离 $d_{\min}^{\mathrm{obs}}$ / m & 任务完成时间 $T_{\mathrm{task}}$ / s \\
+        \midrule
+        所提方法 & 0.316 & 0.318 & 4.062 \\
+        分布式 MP & 0.580 & 0.368 & 5.708 \\
+        刚性编队 MP & 0.786 & 0.388 & 8.750 \\
+        \bottomrule
+    \end{tabular}
+    \par\smallskip
+    {\footnotesize 注：距离单位为 m，时间单位为 s。}
+\end{table}
+
+表~\ref{tab:formation_mp_metrics} 汇总了三种方法的定量结果。刚性编队 MP 的 $d_{\min}^{\mathrm{uav}}$ 达到 $0.786\,\mathrm{m}$，对应固定构型下较大的机间展开尺度；分布式 MP 的 $d_{\min}^{\mathrm{uav}}$ 和 $d_{\min}^{\mathrm{obs}}$ 分别为 $0.580\,\mathrm{m}$ 和 $0.368\,\mathrm{m}$；所提方法的两项距离指标为 $0.316\,\mathrm{m}$ 和 $0.318\,\mathrm{m}$。虽然所提方法的安全距离数值更小，但全程仍保持正值，说明编队在收缩穿越阶段保留了必要安全余量。效率差异体现在 $T_{\mathrm{task}}$ 上：所提方法用时 $4.062\,\mathrm{s}$，比分布式 MP 缩短 $28.84\%$，比刚性编队 MP 缩短 $53.58\%$。分布式 MP 避免了刚性编队的大幅绕行，但缺少统一的尺度协调，成员之间的局部修正增加了整体推进时间；刚性编队 MP 无法直接穿越窄缝，被迫采用远距离绕行，耗时最长。定量结果与轨迹变化相一致，说明所提方法在编队保持、通行能力与任务效率之间取得了更均衡的结果。
+
+\begin{figure}[!htbp]
+    \centering
+    
+    % 第一排：前两张图并列
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/MP_top.png}
+        \makebox[\linewidth][c]{\small\mbox{（a）缝宽 1.0 m}}
+    \end{minipage}
+    \hfill % 撑开两图之间的水平间距
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/MP_top.png}
+        \makebox[\linewidth][c]{\small\mbox{（b）缝宽 1.4 m}}
+    \end{minipage}
+    
+    \vspace{0.6em}
+    
+    % 第二排：第三张图自动居中
+    \begin{minipage}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{pic/part2pic/MP_top1.8.png}
+        \makebox[\linewidth][c]{\small\mbox{（c）缝宽 1.8 m}}
+    \end{minipage}
+    
+    \caption{不同缝宽下所提方法的仿真结果示意}
+    \label{fig:elastic_gap_width_topviews}
+\end{figure}
+
+为进一步考察所提方法对通道尺度变化的适应能力，保持其余条件不变，将窄缝宽度 $w_{\mathrm{gap}}$ 设置为 $1.0\,\mathrm{m}$、$1.4\,\mathrm{m}$ 和 $1.8\,\mathrm{m}$。图~\ref{fig:elastic_gap_width_topviews} 给出了三种宽度下的俯视轨迹。窄缝宽度减小到 $1.0\,\mathrm{m}$ 时，编队在进入通道前出现更明显的向内收缩，穿缝阶段的横向占据宽度也随之减小；宽度增大到 $1.8\,\mathrm{m}$ 时，轨迹更接近标称构型，收缩程度明显减弱。
+
+
+\begin{table}[!htbp]
+    \centering
+    \caption{所提方法在不同窄缝宽度下的结果比较}
+    \label{tab:elastic_gap_width_metrics}
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabular}{p{0.18\textwidth}p{0.18\textwidth}p{0.18\textwidth}p{0.20\textwidth}p{0.16\textwidth}}
+        \toprule
+        窄缝宽度 $w_{\mathrm{gap}}$ / m & 最小缩放比 $k_{\min}$（无量纲） & 最小机间距离 $d_{\min}^{\mathrm{uav}}$ / m & 最小障碍净空距离 $d_{\min}^{\mathrm{obs}}$ / m & 完成时间 $T_{\mathrm{task}}$ / s \\
+        \midrule
+        1.0 & 0.346 & 0.234 & 0.193 & 4.833 \\
+        1.4 & 0.437 & 0.316 & 0.318 & 4.062 \\
+        1.8 & 0.591 & 0.442 & 0.416 & 3.979 \\
+        \bottomrule
+    \end{tabular}
+    \par\smallskip
+    {\footnotesize 注：除最小缩放比为无量纲量外，距离单位为 m，时间单位为 s。}
+\end{table}
+
+表~\ref{tab:elastic_gap_width_metrics} 给出了不同通道宽度下的定量结果。随着 $w_{\mathrm{gap}}$ 从 $1.0\,\mathrm{m}$ 增加到 $1.8\,\mathrm{m}$，$k_{\min}$ 由 $0.346$ 增加到 $0.591$，$d_{\min}^{\mathrm{uav}}$ 由 $0.234\,\mathrm{m}$ 提升到 $0.442\,\mathrm{m}$，$d_{\min}^{\mathrm{obs}}$ 由 $0.193\,\mathrm{m}$ 提升到 $0.416\,\mathrm{m}$，$T_{\mathrm{task}}$ 由 $4.833\,\mathrm{s}$ 降至 $3.979\,\mathrm{s}$。通道增宽后，编队对收缩动作的需求减弱，安全裕度和通过效率同步提高。在最窄的 $1.0\,\mathrm{m}$ 通道条件下，所提方法仍可通过主动收缩完成穿越，且机间距离和障碍净空始终为正；随着通道宽度增加，编队收缩幅度逐步减小，轨迹恢复至更接近标称构型的通行方式。缩放动作随空间约束连续变化，说明所提方法能够在不同受限空间尺度下给出相应的编队形变策略。
 
 \section{本章小结}
+
+本章面向低空物流场景中的受限空间编队通行问题，提出了基于运动原语的多无人机协同运动规划方法。位置偏差会同时影响机间间距和障碍净空，因此在独立高斯误差假设下建立编队内部碰撞概率模型，并将其转化为关于缩放因子的碰撞代价。该代价被嵌入包含路径模板与缩放动作的 MP 库，使原语选择能够在目标推进、内部避碰和障碍安全裕度之间进行权衡；选定原语再通过 minimum snap 轨迹生成与 SE(3) 跟踪控制转化为可执行轨迹。PyBullet 对比仿真及不同通道宽度下的补充实验表明，所提方法能够在保持安全的同时缩短受限空间通过时间，并对不同环境保持稳定适应能力。
